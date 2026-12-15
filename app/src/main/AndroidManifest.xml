@@ -18,7 +18,8 @@
         android:name=".LinkDropApplication"
         android:allowBackup="true"
         android:extractNativeLibs="true"
-        android:icon="@android:drawable/stat_sys_download"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.LinkDrop"
@@ -51,6 +52,24 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ui.ClipboardQuickActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.LinkDrop.Translucent" />
+
+        <service
+            android:name=".tile.LinkDropTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_linkdrop"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
