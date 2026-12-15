@@ -1,0 +1,265 @@
+package com.linkdrop.app.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Update
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.linkdrop.app.BuildConfig
+import com.linkdrop.app.LinkDropApplication
+import com.linkdrop.app.data.prefs.UserSettings
+import com.linkdrop.app.domain.model.GifPreset
+import com.linkdrop.app.domain.model.MediaMode
+import com.linkdrop.app.domain.model.VideoQuality
+import kotlinx.coroutines.launch
+
+@Composable
+fun SettingsScreen(app: LinkDropApplication) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+
+    var folderText by remember(settings.rootFolderName) { mutableStateOf(settings.rootFolderName) }
+    var ytDlpStatus by remember { mutableStateOf("Versão atual: ${app.ytDlpEngine.currentVersion() ?: "embutida"}") }
+    var isUpdatingYtDlp by remember { mutableStateOf(false) }
+    var apkStatus by remember { mutableStateOf("Versão do app: v${BuildConfig.VERSION_NAME}") }
+    var isCheckingApk by remember { mutableStateOf(false) }
+    var downloadApkUrl by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        app.ytDlpEngine.currentVersion()?.let { ver ->
+            ytDlpStatus = "Versão atual: $ver"
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Configurações", style = MaterialTheme.typography.headlineSmall)
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Comportamento do Compartilhar", style = MaterialTheme.typography.titleMedium)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Download imediato sem diálogo", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Ao compartilhar um link, inicia o download na hora usando os padrões abaixo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.instantDownloadEnabled,
+                        onCheckedChange = { scope.launch { app.preferences.setInstantDownload(it) } }
+                    )
+                }
+
+                Text("Modo padrão", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MediaMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.defaultMode == mode,
+                            onClick = { scope.launch { app.preferences.setDefaultMode(mode) } },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+
+                Text("Qualidade padrão de vídeo", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VideoQuality.entries.forEach { quality ->
+                        FilterChip(
+                            selected = settings.defaultVideoQuality == quality,
+                            onClick = { scope.launch { app.preferences.setDefaultVideoQuality(quality) } },
+                            label = { Text(quality.label) }
+                        )
+                    }
+                }
+
+                Text("Preset padrão de GIF", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GifPreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = settings.defaultGifPreset == preset,
+                            onClick = { scope.launch { app.preferences.setDefaultGifPreset(preset) } },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Pastas e Fila", style = MaterialTheme.typography.titleMedium)
+
+                OutlinedTextField(
+                    value = folderText,
+                    onValueChange = { folderText = it },
+                    label = { Text("Pasta raiz na Galeria") },
+                    supportingText = { Text("Cria subpastas: Vídeos, Áudios, GIFs e Imagens") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            app.preferences.setRootFolderName(folderText)
+                            Toast.makeText(context, "Pasta atualizada", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                ) {
+                    Text("Salvar nome da pasta")
+                }
+
+                Text(
+                    "Downloads simultâneos: ${settings.maxConcurrentDownloads}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Slider(
+                    value = settings.maxConcurrentDownloads.toFloat(),
+                    onValueChange = { value ->
+                        scope.launch { app.preferences.setMaxConcurrentDownloads(value.toInt()) }
+                    },
+                    valueRange = 1f..5f,
+                    steps = 3
+                )
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Atualizações", style = MaterialTheme.typography.titleMedium)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Auto-atualizar yt-dlp ao abrir", style = MaterialTheme.typography.bodyMedium)
+                    Switch(
+                        checked = settings.autoUpdateYtDlp,
+                        onCheckedChange = { scope.launch { app.preferences.setAutoUpdateYtDlp(it) } }
+                    )
+                }
+
+                Text(ytDlpStatus, style = MaterialTheme.typography.bodySmall)
+                Button(
+                    onClick = {
+                        isUpdatingYtDlp = true
+                        ytDlpStatus = "Verificando atualização do yt-dlp..."
+                        scope.launch {
+                            val result = runCatching { app.ytDlpEngine.updateExtractor() }
+                            ytDlpStatus = result.getOrElse { "Erro: ${it.message}" }
+                            isUpdatingYtDlp = false
+                        }
+                    },
+                    enabled = !isUpdatingYtDlp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Update, contentDescription = null)
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Text(if (isUpdatingYtDlp) "Atualizando..." else "Atualizar yt-dlp agora")
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(apkStatus, style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(
+                    onClick = {
+                        isCheckingApk = true
+                        apkStatus = "Consultando GitHub Releases..."
+                        scope.launch {
+                            val res = app.releaseChecker.checkLatestRelease(
+                                repoSlug = settings.githubReleasesRepo,
+                                currentVersion = BuildConfig.VERSION_NAME
+                            )
+                            res.onSuccess { info ->
+                                if (info.isNewer) {
+                                    apkStatus = "Nova versão disponível: ${info.tagName}"
+                                    downloadApkUrl = info.apkDownloadUrl ?: info.releaseUrl
+                                } else {
+                                    apkStatus = "App atualizado (${info.tagName})"
+                                    downloadApkUrl = null
+                                }
+                            }.onFailure { err ->
+                                apkStatus = err.message ?: "Falha ao verificar releases"
+                            }
+                            isCheckingApk = false
+                        }
+                    },
+                    enabled = !isCheckingApk,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.SystemUpdate, contentDescription = null)
+                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Text(if (isCheckingApk) "Verificando..." else "Verificar atualização do APK")
+                }
+
+                downloadApkUrl?.let { url ->
+                    Button(
+                        onClick = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Baixar novo APK no navegador")
+                    }
+                }
+            }
+        }
+    }
+}
