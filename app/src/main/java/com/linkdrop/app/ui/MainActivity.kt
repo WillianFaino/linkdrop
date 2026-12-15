@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
@@ -23,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -31,12 +34,16 @@ import androidx.navigation.compose.rememberNavController
 import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.ui.screens.CookiesScreen
+import com.linkdrop.app.ui.screens.GalleryScreen
+import com.linkdrop.app.ui.screens.HistoryScreen
 import com.linkdrop.app.ui.screens.HomeScreen
 import com.linkdrop.app.ui.screens.SettingsScreen
 import com.linkdrop.app.ui.theme.LinkDropTheme
 
 private enum class TopTab(val route: String, val label: String) {
     HOME("home", "Início"),
+    GALLERY("gallery", "Galeria"),
+    HISTORY("history", "Histórico"),
     COOKIES("cookies", "Contas"),
     SETTINGS("settings", "Ajustes")
 }
@@ -76,6 +83,8 @@ class MainActivity : ComponentActivity() {
                             TopTab.entries.forEach { tab ->
                                 val icon = when (tab) {
                                     TopTab.HOME -> Icons.Default.Download
+                                    TopTab.GALLERY -> Icons.Default.PhotoLibrary
+                                    TopTab.HISTORY -> Icons.Default.History
                                     TopTab.COOKIES -> Icons.Default.Cookie
                                     TopTab.SETTINGS -> Icons.Default.Settings
                                 }
@@ -89,7 +98,13 @@ class MainActivity : ComponentActivity() {
                                         }
                                     },
                                     icon = { Icon(icon, contentDescription = tab.label) },
-                                    label = { Text(tab.label) }
+                                    label = {
+                                        Text(
+                                            text = tab.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 )
                             }
                         }
@@ -101,6 +116,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.padding(innerPadding)
                     ) {
                         composable(TopTab.HOME.route) { HomeScreen(app = app) }
+                        composable(TopTab.GALLERY.route) { GalleryScreen(app = app) }
+                        composable(TopTab.HISTORY.route) { HistoryScreen(app = app) }
                         composable(TopTab.COOKIES.route) { CookiesScreen(app = app) }
                         composable(TopTab.SETTINGS.route) { SettingsScreen(app = app) }
                     }
