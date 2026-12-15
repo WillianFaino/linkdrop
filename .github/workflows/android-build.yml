@@ -18,6 +18,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read app version from Gradle
+        id: version
+        run: |
+          APP_VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "name=$APP_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $APP_VERSION"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v5
         with:
@@ -33,19 +40,19 @@ jobs:
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 
       - name: Rename APK for Release
-        run: cp app/build/outputs/apk/debug/app-debug.apk linkdrop-v0.1.0-debug.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk "linkdrop-v${{ steps.version.outputs.name }}-debug.apk"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: linkdrop-debug-apk
-          path: linkdrop-v0.1.0-debug.apk
+          name: linkdrop-v${{ steps.version.outputs.name }}-debug-apk
+          path: linkdrop-v${{ steps.version.outputs.name }}-debug.apk
 
       - name: Publish GitHub Release
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: LinkDrop v0.1.0
-          body: "Build inicial do LinkDrop para Android (yt-dlp + FFmpeg + extratores nativos de imagem/carrossel)."
-          files: linkdrop-v0.1.0-debug.apk
+          tag_name: v${{ steps.version.outputs.name }}
+          name: LinkDrop v${{ steps.version.outputs.name }}
+          generate_release_notes: true
+          files: linkdrop-v${{ steps.version.outputs.name }}-debug.apk
