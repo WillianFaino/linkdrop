@@ -7,7 +7,10 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,8 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
@@ -27,6 +34,7 @@ import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,13 +51,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.domain.model.SocialPlatform
+import com.linkdrop.app.ui.theme.platformBrandColor
 
 @Composable
 fun CookiesScreen(app: LinkDropApplication) {
@@ -100,7 +111,8 @@ fun CookiesScreen(app: LinkDropApplication) {
     ) {
         Text(
             text = "Contas e Cookies locais",
-            style = MaterialTheme.typography.headlineSmall
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
         )
         Text(
             text = "Faça login uma vez para baixar Stories, posts +18 ou contas privadas. Tudo fica salvo apenas neste aparelho.",
@@ -116,19 +128,21 @@ fun CookiesScreen(app: LinkDropApplication) {
         ) {
             OutlinedButton(
                 onClick = { importLauncher.launch(arrayOf("text/plain", "*/*")) },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Default.FileUpload, contentDescription = null)
-                Spacer(modifier = Modifier.padding(horizontal = 2.dp))
+                Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text("Importar")
             }
 
             OutlinedButton(
                 onClick = { exportLauncher.launch("cookies.txt") },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Default.FileDownload, contentDescription = null)
-                Spacer(modifier = Modifier.padding(horizontal = 2.dp))
+                Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text("Exportar")
             }
 
@@ -138,10 +152,11 @@ fun CookiesScreen(app: LinkDropApplication) {
                     refreshTrigger++
                     Toast.makeText(context, "Todos os cookies removidos", Toast.LENGTH_SHORT).show()
                 },
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Default.DeleteForever, contentDescription = null)
-                Spacer(modifier = Modifier.padding(horizontal = 2.dp))
+                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Text("Limpar")
             }
         }
@@ -151,13 +166,19 @@ fun CookiesScreen(app: LinkDropApplication) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(platforms, key = { it.name }) { platform ->
                 val count = remember(refreshTrigger, platform) {
                     app.cookieStore.cookieCountForPlatform(platform)
                 }
-                Card(modifier = Modifier.fillMaxWidth()) {
+                val brandColor = remember(platform) { platformBrandColor(platform) }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -166,7 +187,21 @@ fun CookiesScreen(app: LinkDropApplication) {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(platform.displayName, style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(brandColor)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = platform.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = if (count > 0) "$count cookies salvos" else "Não conectado",
                                 style = MaterialTheme.typography.bodySmall,
@@ -177,9 +212,12 @@ fun CookiesScreen(app: LinkDropApplication) {
                                 }
                             )
                         }
-                        Button(onClick = { activeLoginPlatform = platform }) {
-                            Icon(Icons.Default.Login, contentDescription = null)
-                            Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                        Button(
+                            onClick = { activeLoginPlatform = platform },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(if (count > 0) "Atualizar" else "Conectar")
                         }
                     }
@@ -236,7 +274,7 @@ private fun CookieLoginDialog(
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
                             Icon(Icons.Default.Save, contentDescription = null)
-                            Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text("Salvar Cookies")
                         }
                     }

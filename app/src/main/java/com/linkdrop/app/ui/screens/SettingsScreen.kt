@@ -3,6 +3,7 @@ package com.linkdrop.app.ui.screens
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,14 +13,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.linkdrop.app.BuildConfig
 import com.linkdrop.app.LinkDropApplication
@@ -66,6 +72,11 @@ fun SettingsScreen(app: LinkDropApplication) {
         }
     }
 
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -73,11 +84,25 @@ fun SettingsScreen(app: LinkDropApplication) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Configurações", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            text = "Configurações",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold
+        )
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Comportamento e Visual", style = MaterialTheme.typography.titleMedium)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Comportamento e Visual",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -145,7 +170,8 @@ fun SettingsScreen(app: LinkDropApplication) {
                         FilterChip(
                             selected = settings.defaultMode == mode,
                             onClick = { scope.launch { app.preferences.setDefaultMode(mode) } },
-                            label = { Text(mode.label) }
+                            label = { Text(mode.label) },
+                            colors = chipColors
                         )
                     }
                 }
@@ -159,7 +185,8 @@ fun SettingsScreen(app: LinkDropApplication) {
                         FilterChip(
                             selected = settings.defaultVideoQuality == quality,
                             onClick = { scope.launch { app.preferences.setDefaultVideoQuality(quality) } },
-                            label = { Text(quality.label) }
+                            label = { Text(quality.label) },
+                            colors = chipColors
                         )
                     }
                 }
@@ -173,16 +200,27 @@ fun SettingsScreen(app: LinkDropApplication) {
                         FilterChip(
                             selected = settings.defaultGifPreset == preset,
                             onClick = { scope.launch { app.preferences.setDefaultGifPreset(preset) } },
-                            label = { Text(preset.label) }
+                            label = { Text(preset.label) },
+                            colors = chipColors
                         )
                     }
                 }
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Pastas e Fila", style = MaterialTheme.typography.titleMedium)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Pastas e Fila",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 OutlinedTextField(
                     value = folderText,
@@ -190,6 +228,7 @@ fun SettingsScreen(app: LinkDropApplication) {
                     label = { Text("Pasta raiz na Galeria") },
                     supportingText = { Text("Cria subpastas: Vídeos, Áudios, GIFs e Imagens") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(
@@ -198,7 +237,8 @@ fun SettingsScreen(app: LinkDropApplication) {
                             app.preferences.setRootFolderName(folderText)
                             Toast.makeText(context, "Pasta atualizada", Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    },
+                    shape = RoundedCornerShape(12.dp)
                 ) {
                     Text("Salvar nome da pasta")
                 }
@@ -218,9 +258,19 @@ fun SettingsScreen(app: LinkDropApplication) {
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Atualizações", style = MaterialTheme.typography.titleMedium)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Atualizações",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -234,7 +284,11 @@ fun SettingsScreen(app: LinkDropApplication) {
                     )
                 }
 
-                Text(ytDlpStatus, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = ytDlpStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Button(
                     onClick = {
                         isUpdatingYtDlp = true
@@ -246,16 +300,21 @@ fun SettingsScreen(app: LinkDropApplication) {
                         }
                     },
                     enabled = !isUpdatingYtDlp,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Update, contentDescription = null)
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(if (isUpdatingYtDlp) "Atualizando..." else "Atualizar yt-dlp agora")
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Text(apkStatus, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    text = apkStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedButton(
                     onClick = {
                         isCheckingApk = true
@@ -280,10 +339,11 @@ fun SettingsScreen(app: LinkDropApplication) {
                         }
                     },
                     enabled = !isCheckingApk,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.SystemUpdate, contentDescription = null)
-                    Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(if (isCheckingApk) "Verificando..." else "Verificar atualização do APK")
                 }
 
@@ -292,6 +352,7 @@ fun SettingsScreen(app: LinkDropApplication) {
                         onClick = {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         },
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Baixar novo APK no navegador")
