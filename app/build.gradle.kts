@@ -101,5 +101,5 @@ dependencies {
     implementation(libs.youtubedl.aria2c)
 
     testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines-test)
+    testImplementation(libs.kotlinx.coroutines.test)
 }
