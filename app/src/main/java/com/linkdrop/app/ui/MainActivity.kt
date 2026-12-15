@@ -20,6 +20,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -28,6 +29,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.linkdrop.app.LinkDropApplication
+import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.ui.screens.CookiesScreen
 import com.linkdrop.app.ui.screens.HomeScreen
 import com.linkdrop.app.ui.screens.SettingsScreen
@@ -46,7 +48,8 @@ class MainActivity : ComponentActivity() {
         val app = application as LinkDropApplication
 
         setContent {
-            LinkDropTheme {
+            val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+            LinkDropTheme(dynamicColor = settings.useDynamicColor) {
                 val notificationLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
                 ) {}

@@ -77,7 +77,7 @@ fun SettingsScreen(app: LinkDropApplication) {
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Comportamento do Compartilhar", style = MaterialTheme.typography.titleMedium)
+                Text("Comportamento e Visual", style = MaterialTheme.typography.titleMedium)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -87,7 +87,7 @@ fun SettingsScreen(app: LinkDropApplication) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Download imediato sem diálogo", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Ao compartilhar um link, inicia o download na hora usando os padrões abaixo.",
+                            "Ao compartilhar ou acionar o atalho rápido, inicia o download na hora.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -95,6 +95,44 @@ fun SettingsScreen(app: LinkDropApplication) {
                     Switch(
                         checked = settings.instantDownloadEnabled,
                         onCheckedChange = { scope.launch { app.preferences.setInstantDownload(it) } }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Abrir Bottom Sheet ao detectar link copiado", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Ao abrir o app com um link novo copiado, exibe o Bottom Sheet direto.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoOpenClipboardSheet,
+                        onCheckedChange = { scope.launch { app.preferences.setAutoOpenClipboardSheet(it) } }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Cores dinâmicas (Material You)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Desligado usa a paleta oficial Obsidian Mint.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.useDynamicColor,
+                        onCheckedChange = { scope.launch { app.preferences.setUseDynamicColor(it) } }
                     )
                 }
 

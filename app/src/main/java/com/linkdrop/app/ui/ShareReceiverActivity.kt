@@ -7,11 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.linkdrop.app.LinkDropApplication
+import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.domain.UrlParser
 import com.linkdrop.app.domain.model.DownloadOptions
 import com.linkdrop.app.ui.components.QuickDownloadSheet
@@ -33,13 +35,14 @@ class ShareReceiverActivity : ComponentActivity() {
         val app = application as LinkDropApplication
 
         setContent {
-            LinkDropTheme {
+            val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+            LinkDropTheme(dynamicColor = settings.useDynamicColor) {
                 var defaultOptions by remember { mutableStateOf<DownloadOptions?>(null) }
 
                 LaunchedEffect(Unit) {
-                    val settings = app.preferences.currentSettings()
-                    if (settings.instantDownloadEnabled) {
-                        app.queueManager.enqueueUrls(urls, settings.toDefaultOptions())
+                    val current = app.preferences.currentSettings()
+                    if (current.instantDownloadEnabled) {
+                        app.queueManager.enqueueUrls(urls, current.toDefaultOptions())
                         val msg = if (urls.size > 1) {
                             "${urls.size} downloads adicionados à fila"
                         } else {
@@ -48,7 +51,7 @@ class ShareReceiverActivity : ComponentActivity() {
                         Toast.makeText(this@ShareReceiverActivity, msg, Toast.LENGTH_SHORT).show()
                         finish()
                     } else {
-                        defaultOptions = settings.toDefaultOptions()
+                        defaultOptions = current.toDefaultOptions()
                     }
                 }
 
