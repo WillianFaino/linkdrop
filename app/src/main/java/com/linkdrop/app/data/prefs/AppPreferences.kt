@@ -19,6 +19,8 @@ private val Context.dataStore by preferencesDataStore(name = "linkdrop_settings"
 
 data class UserSettings(
     val instantDownloadEnabled: Boolean = false,
+    val autoOpenClipboardSheet: Boolean = false,
+    val useDynamicColor: Boolean = false,
     val defaultMode: MediaMode = MediaMode.AUTO,
     val defaultVideoQuality: VideoQuality = VideoQuality.P1080,
     val defaultAudioFormat: AudioFormat = AudioFormat.M4A,
@@ -41,6 +43,8 @@ class AppPreferences(private val context: Context) {
 
     private object Keys {
         val INSTANT_DOWNLOAD = booleanPreferencesKey("instant_download")
+        val AUTO_OPEN_CLIPBOARD_SHEET = booleanPreferencesKey("auto_open_clipboard_sheet")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val DEFAULT_MODE = stringPreferencesKey("default_mode")
         val DEFAULT_VIDEO_QUALITY = stringPreferencesKey("default_video_quality")
         val DEFAULT_AUDIO_FORMAT = stringPreferencesKey("default_audio_format")
@@ -54,6 +58,8 @@ class AppPreferences(private val context: Context) {
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
         UserSettings(
             instantDownloadEnabled = prefs[Keys.INSTANT_DOWNLOAD] ?: false,
+            autoOpenClipboardSheet = prefs[Keys.AUTO_OPEN_CLIPBOARD_SHEET] ?: false,
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             defaultMode = prefs[Keys.DEFAULT_MODE]?.let { runCatching { MediaMode.valueOf(it) }.getOrNull() } ?: MediaMode.AUTO,
             defaultVideoQuality = prefs[Keys.DEFAULT_VIDEO_QUALITY]?.let { runCatching { VideoQuality.valueOf(it) }.getOrNull() } ?: VideoQuality.P1080,
             defaultAudioFormat = prefs[Keys.DEFAULT_AUDIO_FORMAT]?.let { runCatching { AudioFormat.valueOf(it) }.getOrNull() } ?: AudioFormat.M4A,
@@ -69,6 +75,14 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setInstantDownload(enabled: Boolean) {
         context.dataStore.edit { it[Keys.INSTANT_DOWNLOAD] = enabled }
+    }
+
+    suspend fun setAutoOpenClipboardSheet(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_OPEN_CLIPBOARD_SHEET] = enabled }
+    }
+
+    suspend fun setUseDynamicColor(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setDefaultMode(mode: MediaMode) {
