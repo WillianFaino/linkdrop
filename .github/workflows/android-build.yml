@@ -7,6 +7,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -16,7 +19,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -29,8 +32,20 @@ jobs:
       - name: Run unit tests and build debug APK
         run: gradle testDebugUnitTest assembleDebug --no-daemon
 
+      - name: Rename APK for Release
+        run: cp app/build/outputs/apk/debug/app-debug.apk linkdrop-v0.1.0-debug.apk
+
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: linkdrop-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: linkdrop-v0.1.0-debug.apk
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          name: LinkDrop v0.1.0
+          body: "Build inicial do LinkDrop para Android (yt-dlp + FFmpeg + extratores nativos de imagem/carrossel)."
+          files: linkdrop-v0.1.0-debug.apk
