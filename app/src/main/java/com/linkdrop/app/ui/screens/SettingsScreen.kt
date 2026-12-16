@@ -2,8 +2,10 @@ package com.linkdrop.app.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,8 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.Cookie
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -30,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -51,7 +55,9 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.domain.model.GifPreset
 import com.linkdrop.app.domain.model.MediaMode
+import com.linkdrop.app.domain.model.QuickShareAction
 import com.linkdrop.app.domain.model.VideoQuality
+import com.linkdrop.app.overlay.FloatingBubbleService
 import kotlinx.coroutines.launch
 
 @Composable
@@ -62,6 +68,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+    val bubbleRunning by FloatingBubbleService.isRunning.collectAsState()
 
     var folderText by remember(settings.rootFolderName) { mutableStateOf(settings.rootFolderName) }
     var ytDlpStatus by remember { mutableStateOf("Versão atual: ${app.ytDlpEngine.currentVersion() ?: "embutida"}") }
@@ -101,9 +108,7 @@ fun SettingsScreen(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -134,13 +139,38 @@ fun SettingsScreen(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Comportamento e Visual",
+                    text = "Comportamento e Bolinha Rápida",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )
+
+                Text("Ao compartilhar ou usar atalho / bolinha:", style = MaterialTheme.typography.labelLarge)
+                QuickShareAction.entries.forEach { action ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { scope.launch { app.preferences.setQuickShareAction(action) } }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = settings.quickShareAction == action,
+                            onClick = { scope.launch { app.preferences.setQuickShareAction(action) } }
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(action.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                text = action.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -148,16 +178,27 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Download imediato sem diálogo", style = MaterialTheme.typography.bodyMedium)
+                        Text("Bolinha flutuante sob demanda", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Ao compartilhar ou acionar o atalho rápido, inicia o download na hora.",
+                            "Usa apenas sobreposição de tela (sem Acessibilidade, não interfere com bancos).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Switch(
-                        checked = settings.instantDownloadEnabled,
-                        onCheckedChange = { scope.launch { app.preferences.setInstantDownload(it) } }
+                        checked = bubbleRunning,
+                        onCheckedChange = { enable ->
+                            if (!enable) {
+                                FloatingBubbleService.stop(context)
+                            } else if (Settings.canDrawOverlays(context)) {
+                                FloatingBubbleService.start(context)
+                            } else {
+                                Toast.makeText(context, "Autorize 'Sobrepor a outros apps' primeiro", Toast.LENGTH_LONG).show()
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                                )
+                            }
+                        }
                     )
                 }
 
@@ -169,7 +210,7 @@ fun SettingsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                         Text("Abrir Bottom Sheet ao detectar link copiado", style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "Ao abrir o app com um link novo copiado, exibe o Bottom Sheet direto.",
+                            "Ao abrir o LinkDrop com um link novo copiado, exibe o Bottom Sheet direto.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -200,47 +241,23 @@ fun SettingsScreen(
                 }
 
                 Text("Modo padrão", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     MediaMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = settings.defaultMode == mode,
-                            onClick = { scope.launch { app.preferences.setDefaultMode(mode) } },
-                            label = { Text(mode.label) },
-                            colors = chipColors
-                        )
+                        FilterChip(selected = settings.defaultMode == mode, onClick = { scope.launch { app.preferences.setDefaultMode(mode) } }, label = { Text(mode.label) }, colors = chipColors)
                     }
                 }
 
                 Text("Qualidade padrão de vídeo", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     VideoQuality.entries.forEach { quality ->
-                        FilterChip(
-                            selected = settings.defaultVideoQuality == quality,
-                            onClick = { scope.launch { app.preferences.setDefaultVideoQuality(quality) } },
-                            label = { Text(quality.label) },
-                            colors = chipColors
-                        )
+                        FilterChip(selected = settings.defaultVideoQuality == quality, onClick = { scope.launch { app.preferences.setDefaultVideoQuality(quality) } }, label = { Text(quality.label) }, colors = chipColors)
                     }
                 }
 
                 Text("Preset padrão de GIF", style = MaterialTheme.typography.labelLarge)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GifPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = settings.defaultGifPreset == preset,
-                            onClick = { scope.launch { app.preferences.setDefaultGifPreset(preset) } },
-                            label = { Text(preset.label) },
-                            colors = chipColors
-                        )
+                        FilterChip(selected = settings.defaultGifPreset == preset, onClick = { scope.launch { app.preferences.setDefaultGifPreset(preset) } }, label = { Text(preset.label) }, colors = chipColors)
                     }
                 }
             }
@@ -259,6 +276,25 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
                 )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text("Baixar fila somente no Wi-Fi", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Acumula links no 4G/5G e só inicia quando conectar no Wi-Fi.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = settings.wifiOnlyQueue,
+                        onCheckedChange = { scope.launch { app.preferences.setWifiOnlyQueue(it) } }
+                    )
+                }
 
                 OutlinedTextField(
                     value = folderText,
@@ -281,15 +317,10 @@ fun SettingsScreen(
                     Text("Salvar nome da pasta")
                 }
 
-                Text(
-                    "Downloads simultâneos: ${settings.maxConcurrentDownloads}",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Text("Downloads simultâneos: ${settings.maxConcurrentDownloads}", style = MaterialTheme.typography.bodyMedium)
                 Slider(
                     value = settings.maxConcurrentDownloads.toFloat(),
-                    onValueChange = { value ->
-                        scope.launch { app.preferences.setMaxConcurrentDownloads(value.toInt()) }
-                    },
+                    onValueChange = { value -> scope.launch { app.preferences.setMaxConcurrentDownloads(value.toInt()) } },
                     valueRange = 1f..5f,
                     steps = 3
                 )
@@ -322,11 +353,7 @@ fun SettingsScreen(
                     )
                 }
 
-                Text(
-                    text = ytDlpStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(ytDlpStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(
                     onClick = {
                         isUpdatingYtDlp = true
@@ -348,11 +375,7 @@ fun SettingsScreen(
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                Text(
-                    text = apkStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Text(apkStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedButton(
                     onClick = {
                         isCheckingApk = true
@@ -387,9 +410,7 @@ fun SettingsScreen(
 
                 downloadApkUrl?.let { url ->
                     Button(
-                        onClick = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        },
+                        onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {

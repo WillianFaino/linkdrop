@@ -8,16 +8,22 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -43,12 +49,18 @@ fun QuickDownloadSheet(
     urls: List<String>,
     initialOptions: DownloadOptions,
     onDismiss: () -> Unit,
-    onConfirm: (DownloadOptions) -> Unit
+    onConfirm: (DownloadOptions) -> Unit,
+    onQueueOnly: (DownloadOptions) -> Unit = onConfirm
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var options by remember(initialOptions) { mutableStateOf(initialOptions) }
     val primaryUrl = urls.firstOrNull().orEmpty()
     val platform = remember(primaryUrl) { UrlParser.detectPlatform(primaryUrl) }
+
+    val chipColors = FilterChipDefaults.filterChipColors(
+        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -95,7 +107,8 @@ fun QuickDownloadSheet(
                     FilterChip(
                         selected = options.mode == mode,
                         onClick = { options = options.copy(mode = mode) },
-                        label = { Text(mode.label) }
+                        label = { Text(mode.label) },
+                        colors = chipColors
                     )
                 }
             }
@@ -114,7 +127,8 @@ fun QuickDownloadSheet(
                             FilterChip(
                                 selected = options.videoQuality == quality,
                                 onClick = { options = options.copy(videoQuality = quality) },
-                                label = { Text(quality.label) }
+                                label = { Text(quality.label) },
+                                colors = chipColors
                             )
                         }
                     }
@@ -127,7 +141,8 @@ fun QuickDownloadSheet(
                             FilterChip(
                                 selected = options.audioFormat == format,
                                 onClick = { options = options.copy(audioFormat = format) },
-                                label = { Text(format.label) }
+                                label = { Text(format.label) },
+                                colors = chipColors
                             )
                         }
                     }
@@ -145,7 +160,8 @@ fun QuickDownloadSheet(
                             FilterChip(
                                 selected = options.gifPreset == preset,
                                 onClick = { options = options.copy(gifPreset = preset) },
-                                label = { Text(preset.label) }
+                                label = { Text(preset.label) },
+                                colors = chipColors
                             )
                         }
                     }
@@ -179,13 +195,29 @@ fun QuickDownloadSheet(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            Button(
-                onClick = { onConfirm(options) },
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Default.Download, contentDescription = null)
-                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                Text("Baixar agora")
+                OutlinedButton(
+                    onClick = { onQueueOnly(options) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Na fila")
+                }
+
+                Button(
+                    onClick = { onConfirm(options) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Baixar agora")
+                }
             }
         }
     }

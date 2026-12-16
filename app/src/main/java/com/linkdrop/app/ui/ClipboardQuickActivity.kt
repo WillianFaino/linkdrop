@@ -15,6 +15,7 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.domain.ClipboardLinkTracker
 import com.linkdrop.app.domain.UrlParser
+import com.linkdrop.app.domain.model.QuickShareAction
 import com.linkdrop.app.ui.components.QuickDownloadSheet
 import com.linkdrop.app.ui.theme.LinkDropTheme
 import kotlinx.coroutines.launch
@@ -40,12 +41,14 @@ class ClipboardQuickActivity : ComponentActivity() {
                         onDismiss = { finish() },
                         onConfirm = { chosen ->
                             urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                            app.queueManager.enqueueUrls(urls, chosen)
-                            Toast.makeText(
-                                this@ClipboardQuickActivity,
-                                "Adicionado à fila de downloads",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
+                            Toast.makeText(this@ClipboardQuickActivity, "Download iniciado", Toast.LENGTH_SHORT).show()
+                            finish()
+                        },
+                        onQueueOnly = { chosen ->
+                            urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
+                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                            Toast.makeText(this@ClipboardQuickActivity, "Adicionado à fila", Toast.LENGTH_SHORT).show()
                             finish()
                         }
                     )
@@ -64,11 +67,7 @@ class ClipboardQuickActivity : ComponentActivity() {
         val urls = UrlParser.extractUrls(rawText)
 
         if (urls.isEmpty()) {
-            Toast.makeText(
-                this,
-                "Nenhum link válido na área de transferência",
-                Toast.LENGTH_SHORT
-            ).show()
+            Toast.makeText(this, "Nenhum link válido na área de transferência", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
@@ -76,18 +75,22 @@ class ClipboardQuickActivity : ComponentActivity() {
         val app = application as LinkDropApplication
         lifecycleScope.launch {
             val settings = app.preferences.currentSettings()
-            if (settings.instantDownloadEnabled) {
-                urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                app.queueManager.enqueueUrls(urls, settings.toDefaultOptions())
-                val msg = if (urls.size > 1) {
-                    "${urls.size} downloads adicionados à fila"
-                } else {
-                    "Download iniciado em segundo plano"
+            when (settings.quickShareAction) {
+                QuickShareAction.DOWNLOAD_NOW -> {
+                    urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
+                    app.queueManager.enqueueUrls(urls, settings.toDefaultOptions(), startImmediately = true)
+                    Toast.makeText(this@ClipboardQuickActivity, "Download iniciado", Toast.LENGTH_SHORT).show()
+                    finish()
                 }
-                Toast.makeText(this@ClipboardQuickActivity, msg, Toast.LENGTH_SHORT).show()
-                finish()
-            } else {
-                sheetUrls = urls
+                QuickShareAction.QUEUE_SILENT -> {
+                    urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
+                    app.queueManager.enqueueUrls(urls, settings.toDefaultOptions(), startImmediately = false)
+                    Toast.makeText(this@ClipboardQuickActivity, "Salvo na fila", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
+                QuickShareAction.ASK_BOTTOM_SHEET -> {
+                    sheetUrls = urls
+                }
             }
         }
     }

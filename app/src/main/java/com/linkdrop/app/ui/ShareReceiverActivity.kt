@@ -16,6 +16,7 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.domain.UrlParser
 import com.linkdrop.app.domain.model.DownloadOptions
+import com.linkdrop.app.domain.model.QuickShareAction
 import com.linkdrop.app.ui.components.QuickDownloadSheet
 import com.linkdrop.app.ui.theme.LinkDropTheme
 
@@ -41,17 +42,22 @@ class ShareReceiverActivity : ComponentActivity() {
 
                 LaunchedEffect(Unit) {
                     val current = app.preferences.currentSettings()
-                    if (current.instantDownloadEnabled) {
-                        app.queueManager.enqueueUrls(urls, current.toDefaultOptions())
-                        val msg = if (urls.size > 1) {
-                            "${urls.size} downloads adicionados à fila"
-                        } else {
-                            "Download iniciado em segundo plano"
+                    when (current.quickShareAction) {
+                        QuickShareAction.DOWNLOAD_NOW -> {
+                            app.queueManager.enqueueUrls(urls, current.toDefaultOptions(), startImmediately = true)
+                            val msg = if (urls.size > 1) "${urls.size} downloads iniciados" else "Download iniciado"
+                            Toast.makeText(this@ShareReceiverActivity, msg, Toast.LENGTH_SHORT).show()
+                            finish()
                         }
-                        Toast.makeText(this@ShareReceiverActivity, msg, Toast.LENGTH_SHORT).show()
-                        finish()
-                    } else {
-                        defaultOptions = current.toDefaultOptions()
+                        QuickShareAction.QUEUE_SILENT -> {
+                            app.queueManager.enqueueUrls(urls, current.toDefaultOptions(), startImmediately = false)
+                            val msg = if (urls.size > 1) "${urls.size} links guardados na fila" else "Salvo na fila"
+                            Toast.makeText(this@ShareReceiverActivity, msg, Toast.LENGTH_SHORT).show()
+                            finish()
+                        }
+                        QuickShareAction.ASK_BOTTOM_SHEET -> {
+                            defaultOptions = current.toDefaultOptions()
+                        }
                     }
                 }
 
@@ -61,12 +67,13 @@ class ShareReceiverActivity : ComponentActivity() {
                         initialOptions = initial,
                         onDismiss = { finish() },
                         onConfirm = { chosen ->
-                            app.queueManager.enqueueUrls(urls, chosen)
-                            Toast.makeText(
-                                this@ShareReceiverActivity,
-                                "Adicionado à fila de downloads",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
+                            Toast.makeText(this@ShareReceiverActivity, "Download iniciado", Toast.LENGTH_SHORT).show()
+                            finish()
+                        },
+                        onQueueOnly = { chosen ->
+                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                            Toast.makeText(this@ShareReceiverActivity, "Adicionado à fila", Toast.LENGTH_SHORT).show()
                             finish()
                         }
                     )

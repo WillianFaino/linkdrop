@@ -3,6 +3,7 @@ package com.linkdrop.app.ui.screens
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -23,6 +24,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Close
@@ -32,11 +35,15 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -52,6 +59,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,24 +79,49 @@ import com.linkdrop.app.R
 import com.linkdrop.app.data.db.DownloadEntity
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.domain.ClipboardLinkTracker
+import com.linkdrop.app.domain.QueueScheduler
+import com.linkdrop.app.domain.QueueSnapshotItem
 import com.linkdrop.app.domain.UrlParser
 import com.linkdrop.app.domain.model.DownloadStatus
 import com.linkdrop.app.domain.model.SocialPlatform
+import com.linkdrop.app.overlay.FloatingBubbleService
 import com.linkdrop.app.ui.components.QuickDownloadSheet
 import com.linkdrop.app.ui.theme.platformBrandColor
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 @Composable
 fun HomeScreen(app: LinkDropApplication) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val downloads by app.database.downloadDao().observeAll().collectAsState(initial = emptyList())
     val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+    val bubbleRunning by FloatingBubbleService.isRunning.collectAsState()
 
     var rawInput by remember { mutableStateOf("") }
     var sheetUrls by remember { mutableStateOf<List<String>?>(null) }
     var detectedClipboardUrl by remember { mutableStateOf<String?>(null) }
+
+    val queueSummary = remember(downloads) {
+        val snapshots = downloads.map {
+            QueueSnapshotItem(
+                id = it.id,
+                status = runCatching { DownloadStatus.valueOf(it.status) }.getOrDefault(DownloadStatus.WAITING),
+                priority = it.priority,
+                createdAt = it.createdAt
+            )
+        }
+        QueueScheduler.summarize(snapshots)
+    }
+
+    val queueItems = remember(downloads) {
+        downloads.filter { entity ->
+            val st = runCatching { DownloadStatus.valueOf(entity.status) }.getOrDefault(DownloadStatus.WAITING)
+            st != DownloadStatus.COMPLETED || System.currentTimeMillis() - entity.updatedAt < 300_000L
+        }
+    }
 
     DisposableEffect(lifecycleOwner, settings.autoOpenClipboardSheet, settings.instantDownloadEnabled) {
         val observer = LifecycleEventObserver { _, event ->
@@ -100,7 +133,7 @@ fun HomeScreen(app: LinkDropApplication) {
                     if (settings.autoOpenClipboardSheet) {
                         ClipboardLinkTracker.markHandled(candidate)
                         if (settings.instantDownloadEnabled) {
-                            app.queueManager.enqueueUrls(listOf(candidate), settings.toDefaultOptions())
+                            app.queueManager.enqueueUrls(listOf(candidate), settings.toDefaultOptions(), startImmediately = true)
                             Toast.makeText(context, "Download iniciado automaticamente", Toast.LENGTH_SHORT).show()
                         } else {
                             sheetUrls = listOf(candidate)
@@ -145,33 +178,39 @@ fun HomeScreen(app: LinkDropApplication) {
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
+                    Text(text = "LinkDrop", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "LinkDrop",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Vídeos, GIFs, áudios e carrosséis",
+                        text = "v${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Text(
-                    text = "v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+
+            FilterChip(
+                selected = bubbleRunning,
+                onClick = {
+                    if (bubbleRunning) {
+                        FloatingBubbleService.stop(context)
+                    } else if (Settings.canDrawOverlays(context)) {
+                        FloatingBubbleService.start(context)
+                    } else {
+                        Toast.makeText(context, "Autorize 'Sobrepor a outros apps' para usar a bolinha", Toast.LENGTH_LONG).show()
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+                        )
+                    }
+                },
+                leadingIcon = { Icon(Icons.Default.BubbleChart, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text(if (bubbleRunning) "Bolinha ON" else "Bolinha") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
-            }
+            )
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         detectedClipboardUrl?.let { clipUrl ->
             ClipboardDetectedBanner(
@@ -180,8 +219,7 @@ fun HomeScreen(app: LinkDropApplication) {
                     ClipboardLinkTracker.markHandled(clipUrl)
                     detectedClipboardUrl = null
                     if (settings.instantDownloadEnabled) {
-                        app.queueManager.enqueueUrls(listOf(clipUrl), settings.toDefaultOptions())
-                        Toast.makeText(context, "Adicionado à fila", Toast.LENGTH_SHORT).show()
+                        app.queueManager.enqueueUrls(listOf(clipUrl), settings.toDefaultOptions(), startImmediately = true)
                     } else {
                         sheetUrls = listOf(clipUrl)
                     }
@@ -207,18 +245,12 @@ fun HomeScreen(app: LinkDropApplication) {
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
                 onClick = {
                     val clipText = clipboard.getText()?.text.orEmpty()
-                    if (clipText.isNotBlank()) {
-                        rawInput = clipText
-                    } else {
-                        Toast.makeText(context, "Área de transferência vazia", Toast.LENGTH_SHORT).show()
-                    }
+                    if (clipText.isNotBlank()) rawInput = clipText
+                    else Toast.makeText(context, "Área de transferência vazia", Toast.LENGTH_SHORT).show()
                 },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f)
@@ -234,7 +266,7 @@ fun HomeScreen(app: LinkDropApplication) {
                     if (urls.isEmpty()) {
                         Toast.makeText(context, "Nenhum link HTTP/HTTPS válido encontrado", Toast.LENGTH_SHORT).show()
                     } else if (settings.instantDownloadEnabled) {
-                        app.queueManager.enqueueUrls(urls, settings.toDefaultOptions())
+                        app.queueManager.enqueueUrls(urls, settings.toDefaultOptions(), startImmediately = true)
                         rawInput = ""
                         Toast.makeText(context, "Adicionado à fila", Toast.LENGTH_SHORT).show()
                     } else {
@@ -250,7 +282,77 @@ fun HomeScreen(app: LinkDropApplication) {
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (queueItems.isNotEmpty() || queueSummary.waitingCount > 0 || queueSummary.failedCount > 0) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = queueSummary.formatBanner(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        FilterChip(
+                            selected = settings.wifiOnlyQueue,
+                            onClick = {
+                                scope.launch {
+                                    app.preferences.setWifiOnlyQueue(!settings.wifiOnlyQueue)
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                            label = { Text("Só Wi-Fi") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { app.queueManager.startQueue() },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Iniciar fila")
+                        }
+                        OutlinedButton(
+                            onClick = { app.queueManager.pauseAll() },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pausar")
+                        }
+                    }
+
+                    if (queueSummary.failedCount > 0) {
+                        TextButton(
+                            onClick = { app.queueManager.retryAllFailed() },
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retentar falhos (${queueSummary.failedCount})")
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -258,20 +360,20 @@ fun HomeScreen(app: LinkDropApplication) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Fila e histórico (${downloads.size})",
+                text = "Fila de downloads (${queueItems.size})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
-            if (downloads.any { runCatching { DownloadStatus.valueOf(it.status).isTerminal }.getOrDefault(false) }) {
+            if (queueItems.any { runCatching { DownloadStatus.valueOf(it.status).isTerminal }.getOrDefault(false) }) {
                 TextButton(onClick = { app.queueManager.clearFinished() }) {
                     Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Limpar finalizados")
+                    Text("Limpar")
                 }
             }
         }
 
-        if (downloads.isEmpty()) {
+        if (queueItems.isEmpty()) {
             EmptyQueueCard(modifier = Modifier.padding(top = 8.dp))
         } else {
             LazyColumn(
@@ -279,9 +381,10 @@ fun HomeScreen(app: LinkDropApplication) {
                 contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(downloads, key = { it.id }) { item ->
+                items(queueItems, key = { it.id }) { item ->
                     DownloadCard(
                         item = item,
+                        onPrioritize = { app.queueManager.prioritize(item.id) },
                         onPause = { app.queueManager.pause(item.id) },
                         onCancel = { app.queueManager.cancel(item.id) },
                         onRetry = { app.queueManager.retry(item.id) },
@@ -293,8 +396,6 @@ fun HomeScreen(app: LinkDropApplication) {
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Abrir mídia"))
-                            }.onFailure {
-                                Toast.makeText(context, "Não foi possível abrir o arquivo", Toast.LENGTH_SHORT).show()
                             }
                         }
                     )
@@ -310,20 +411,23 @@ fun HomeScreen(app: LinkDropApplication) {
             onDismiss = { sheetUrls = null },
             onConfirm = { chosen ->
                 urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                app.queueManager.enqueueUrls(urls, chosen)
+                app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
                 rawInput = ""
                 sheetUrls = null
+            },
+            onQueueOnly = { chosen ->
+                urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
+                app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                rawInput = ""
+                sheetUrls = null
+                Toast.makeText(context, "Adicionado à fila", Toast.LENGTH_SHORT).show()
             }
         )
     }
 }
 
 @Composable
-private fun ClipboardDetectedBanner(
-    url: String,
-    onDownload: () -> Unit,
-    onDismiss: () -> Unit
-) {
+private fun ClipboardDetectedBanner(url: String, onDownload: () -> Unit, onDismiss: () -> Unit) {
     val platform = remember(url) { UrlParser.detectPlatform(url) }
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -332,36 +436,15 @@ private fun ClipboardDetectedBanner(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Link copiado · ${platform.displayName}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Dispensar", modifier = Modifier.size(16.dp))
-                }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Link copiado · ${platform.displayName}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Close, contentDescription = "Dispensar", modifier = Modifier.size(16.dp)) }
             }
-            Text(
-                text = url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Button(
-                onClick = onDownload,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            Text(url, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Button(onClick = onDownload, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Baixar agora")
+                Text("Baixar ou enfileirar")
             }
         }
     }
@@ -372,22 +455,13 @@ private fun EmptyQueueCard(modifier: Modifier = Modifier) {
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Fila vazia", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "Nenhum download na fila",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = "• Use Compartilhar → LinkDrop em qualquer rede social.\n• Ou copie um link e toque no atalho rápido LinkDrop na barra de notificações.",
+                text = "• Compartilhe links pro LinkDrop ou ligue a Bolinha flutuante no topo.\n• Concluídos antigos ficam salvos na aba Histórico.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -398,137 +472,83 @@ private fun EmptyQueueCard(modifier: Modifier = Modifier) {
 @Composable
 private fun DownloadCard(
     item: DownloadEntity,
+    onPrioritize: () -> Unit,
     onPause: () -> Unit,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
     onOpen: (String, String) -> Unit
 ) {
-    val status = remember(item.status) {
-        runCatching { DownloadStatus.valueOf(item.status) }.getOrDefault(DownloadStatus.QUEUED)
-    }
-    val platform = remember(item.platform) {
-        runCatching { SocialPlatform.valueOf(item.platform) }.getOrDefault(SocialPlatform.GENERIC)
-    }
-    val savedUris = remember(item.savedUrisJson) {
-        runCatching { Json.decodeFromString<List<String>>(item.savedUrisJson) }.getOrDefault(emptyList())
-    }
+    val status = remember(item.status) { runCatching { DownloadStatus.valueOf(item.status) }.getOrDefault(DownloadStatus.WAITING) }
+    val platform = remember(item.platform) { runCatching { SocialPlatform.valueOf(item.platform) }.getOrDefault(SocialPlatform.GENERIC) }
+    val savedUris = remember(item.savedUrisJson) { runCatching { Json.decodeFromString<List<String>>(item.savedUrisJson) }.getOrDefault(emptyList()) }
     val brandColor = remember(platform) { platformBrandColor(platform) }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(brandColor)
-                    )
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(brandColor))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = platform.displayName,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text(platform.displayName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
                 if (status == DownloadStatus.COMPLETED) {
-                    Icon(
-                        Icons.Default.CheckCircle,
-                        contentDescription = "Concluído",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(Icons.Default.CheckCircle, contentDescription = "Concluído", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 } else {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        val badgeText = if (status.isActive && item.progress > 0f) {
-                            "${status.label} · ${item.progress.toInt()}%"
-                        } else {
-                            status.label
-                        }
+                    Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        val badgeText = if (status.isActive && item.progress > 0f) "${status.label} · ${item.progress.toInt()}%" else status.label
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (status == DownloadStatus.FAILED) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
+                            color = if (status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
             }
 
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
             if (status.isActive) {
                 LinearProgressIndicator(
                     progress = { (item.progress / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                 )
             }
 
-            val subtitle = item.errorMessage?.takeIf { status == DownloadStatus.FAILED }
-                ?: item.statusDetail.ifBlank { item.url }
+            val subtitle = item.errorMessage?.takeIf { status == DownloadStatus.FAILED } ?: item.statusDetail.ifBlank { item.url }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (status == DownloadStatus.FAILED) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = if (status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                if (status == DownloadStatus.WAITING) {
+                    TextButton(onClick = onPrioritize) {
+                        Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Priorizar")
+                    }
+                }
                 if (status.isActive) {
-                    IconButton(onClick = onPause) {
-                        Icon(Icons.Default.Pause, contentDescription = "Pausar")
-                    }
-                    IconButton(onClick = onCancel) {
-                        Icon(Icons.Default.Stop, contentDescription = "Cancelar")
-                    }
+                    IconButton(onClick = onPause) { Icon(Icons.Default.Pause, contentDescription = "Pausar") }
+                    IconButton(onClick = onCancel) { Icon(Icons.Default.Stop, contentDescription = "Cancelar") }
                 }
                 if (status == DownloadStatus.FAILED || status == DownloadStatus.PAUSED || status == DownloadStatus.CANCELLED) {
-                    IconButton(onClick = onRetry) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Tentar novamente")
-                    }
+                    IconButton(onClick = onRetry) { Icon(Icons.Default.Refresh, contentDescription = "Tentar novamente") }
                 }
                 if (status == DownloadStatus.COMPLETED && savedUris.isNotEmpty()) {
-                    IconButton(onClick = { onOpen(savedUris.first(), item.primaryMimeType) }) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = "Abrir")
-                    }
+                    IconButton(onClick = { onOpen(savedUris.first(), item.primaryMimeType) }) { Icon(Icons.Default.OpenInNew, contentDescription = "Abrir") }
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Remover")
-                }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Remover") }
             }
         }
     }
