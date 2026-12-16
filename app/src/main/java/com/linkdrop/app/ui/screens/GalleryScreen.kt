@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -85,7 +86,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
 @Composable
-fun GalleryScreen(app: LinkDropApplication) {
+fun GalleryScreen(
+    app: LinkDropApplication,
+    onCreateSticker: (uriString: String, isVideo: Boolean) -> Unit = { _, _ -> }
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val downloads by app.database.downloadDao().observeAll().collectAsState(initial = emptyList())
@@ -223,7 +227,11 @@ fun GalleryScreen(app: LinkDropApplication) {
             onDismiss = { selectedItem = null },
             onShare = { MediaGalleryHelper.shareMedia(context, item.uriString, item.mimeType) },
             onOpen = { MediaGalleryHelper.openMedia(context, item.uriString, item.mimeType) },
-            onDelete = { pendingDeleteItem = item }
+            onDelete = { pendingDeleteItem = item },
+            onCreateSticker = {
+                selectedItem = null
+                onCreateSticker(item.uriString, item.mediaType == MediaItemType.VIDEO || item.mediaType == MediaItemType.GIF)
+            }
         )
     }
 
@@ -398,7 +406,8 @@ private fun GalleryPreviewDialog(
     onDismiss: () -> Unit,
     onShare: () -> Unit,
     onOpen: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onCreateSticker: () -> Unit
 ) {
     var isFullscreen by remember(item.uriString) { mutableStateOf(false) }
 
@@ -539,6 +548,18 @@ private fun GalleryPreviewDialog(
                             Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Abrir")
+                        }
+                    }
+
+                    if (item.mediaType != MediaItemType.AUDIO) {
+                        OutlinedButton(
+                            onClick = onCreateSticker,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Criar Figurinha WhatsApp")
                         }
                     }
 

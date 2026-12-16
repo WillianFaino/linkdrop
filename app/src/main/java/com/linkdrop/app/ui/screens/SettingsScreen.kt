@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.Update
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -54,7 +55,10 @@ import com.linkdrop.app.domain.model.VideoQuality
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(app: LinkDropApplication) {
+fun SettingsScreen(
+    app: LinkDropApplication,
+    onOpenCookies: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
@@ -89,6 +93,40 @@ fun SettingsScreen(app: LinkDropApplication) {
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Contas e Cookies locais",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Conecte Instagram, X, TikTok ou importe cookies.txt para baixar Stories e posts privados.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Button(onClick = onOpenCookies, shape = RoundedCornerShape(12.dp)) {
+                    Icon(Icons.Default.Cookie, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Gerenciar")
+                }
+            }
+        }
 
         Card(
             modifier = Modifier.fillMaxWidth(),
