@@ -1,6 +1,64 @@
 package com.linkdrop.app.stickers
 
+import com.linkdrop.app.domain.model.MediaItemType
 import java.util.Locale
+
+enum class StickerSourceType {
+    IMAGE,
+    GIF,
+    VIDEO;
+
+    val supportsAnimation: Boolean
+        get() = this == GIF || this == VIDEO
+
+    val defaultTempExtension: String
+        get() = when (this) {
+            VIDEO -> "mp4"
+            GIF -> "gif"
+            IMAGE -> "png"
+        }
+
+    companion object {
+        fun fromMediaItemType(type: MediaItemType): StickerSourceType = when (type) {
+            MediaItemType.VIDEO -> VIDEO
+            MediaItemType.GIF -> GIF
+            MediaItemType.IMAGE,
+            MediaItemType.AUDIO -> IMAGE
+        }
+
+        fun fromMimeType(mimeType: String?, uriString: String = ""): StickerSourceType {
+            val mime = mimeType.orEmpty().trim().lowercase()
+            val path = uriString.lowercase().substringBefore('#').substringBefore('?')
+            return when {
+                mime == "image/gif" || path.endsWith(".gif") -> GIF
+                mime.startsWith("video/") -> VIDEO
+                else -> IMAGE
+            }
+        }
+
+        fun fromRouteArg(raw: String?): StickerSourceType {
+            val normalized = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) } ?: IMAGE
+        }
+
+        fun resolve(
+            hint: StickerSourceType,
+            detectedMimeType: String?,
+            uriString: String = ""
+        ): StickerSourceType {
+            val mime = detectedMimeType.orEmpty().trim().lowercase()
+            return when {
+                mime == "image/gif" -> GIF
+                mime.startsWith("video/") -> VIDEO
+                mime.startsWith("image/") -> IMAGE
+                else -> {
+                    val fromUri = fromMimeType(null, uriString)
+                    if (fromUri != IMAGE) fromUri else hint
+                }
+            }
+        }
+    }
+}
 
 enum class StickerCropMode(val label: String) {
     FILL_SQUARE("Preencher 1:1"),
@@ -62,6 +120,20 @@ object StickerValidation {
             .coerceIn(MIN_DURATION_MS, MAX_DURATION_MS)
     }
 
+    fun clampedRawSpanMs(config: StickerEditConfig): Long {
+        val maxRaw = (MAX_DURATION_MS * config.speed.coerceIn(0.25f, 4f)).toLong()
+            .coerceAtLeast(MIN_DURATION_MS)
+        val requested = config.endMs - config.startMs
+        return if (requested <= 0L) {
+            maxRaw
+        } else {
+            requested.coerceIn(MIN_DURATION_MS, maxRaw)
+        }
+    }
+
+    private fun formatSeconds(ms: Long): String =
+        String.format(Locale.US, "%.3f", ms.coerceAtLeast(0L) / 1000.0)
+
     fun canExportPackToWhatsApp(stickerCount: Int): Boolean =
         stickerCount in MIN_PACK_STICKERS..MAX_PACK_STICKERS
 
@@ -79,7 +151,11 @@ object StickerValidation {
         return candidates.distinct()
     }
 
-    fun buildFfmpegVideoFilter(config: StickerEditConfig, fps: Int): String {
+    fun buildFfmpegVideoFilter(
+        config: StickerEditConfig,
+        fps: Int,
+        sourceType: StickerSourceType = StickerSourceType.VIDEO
+    ): String {
         val speedFactor = String.format(Locale.US, "%.4f", 1.0f / config.speed.coerceIn(0.25f, 4f))
         val geometry = when (config.cropMode) {
             StickerCropMode.FILL_SQUARE ->
@@ -87,6 +163,75 @@ object StickerValidation {
             StickerCropMode.FIT_TRANSPARENT ->
                 "scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000"
         }
-        return "setpts=$speedFactor*PTS,fps=$fps,format=rgba,$geometry"
+        if (sourceType != StickerSourceType.GIF) {
+            return "setpts=$speedFactor*PTS,fps=$fps,format=rgba,$geometry"
+        }
+        val spanSec = formatSeconds(clampedRawSpanMs(config))
+        val trimPrefix = if (config.startMs > 0L) {
+            "trim=start=${formatSeconds(config.startMs)}:duration=$spanSec"
+        } else {
+            "trim=duration=$spanSec"
+        }
+        return "$trimPrefix,setpts=$speedFactor*(PTS-STARTPTS),fps=$fps,format=rgba,$geometry"
+    }
+
+    fun buildAnimatedFfmpegCommand(
+        ffmpegBinPath: String,
+        inputPath: String,
+        outputPath: String,
+        sourceType: StickerSourceType,
+        config: StickerEditConfig,
+        fps: Int,
+        quality: Int,
+        maskPath: String? = null,
+        captionPath: String? = null
+    ): List<String> {
+        val cmd = mutableListOf(ffmpegBinPath, "-y")
+        if (sourceType != StickerSourceType.GIF) {
+            cmd += listOf(
+                "-ss", formatSeconds(config.startMs),
+                "-t", formatSeconds(clampedRawSpanMs(config))
+            )
+        }
+        cmd += listOf("-i", inputPath)
+
+        var nextInputIndex = 1
+        val maskIdx = if (maskPath != null) {
+            cmd += listOf("-i", maskPath)
+            nextInputIndex++
+        } else -1
+        val capIdx = if (captionPath != null) {
+            cmd += listOf("-i", captionPath)
+            nextInputIndex++
+        } else -1
+
+        val baseFilter = buildFfmpegVideoFilter(config, fps, sourceType)
+        var currentLabel = "base"
+        val filterComplex = buildString {
+            append("[0:v]").append(baseFilter).append("[").append(currentLabel).append("]")
+            if (maskIdx >= 0) {
+                append(";[").append(currentLabel).append("][").append(maskIdx).append(":v]alphamerge[shaped]")
+                currentLabel = "shaped"
+            }
+            if (capIdx >= 0) {
+                append(";[").append(currentLabel).append("][").append(capIdx).append(":v]overlay=0:0[final]")
+                currentLabel = "final"
+            }
+        }
+        val finalMap = "[$currentLabel]"
+
+        cmd += listOf(
+            "-filter_complex", filterComplex,
+            "-map", finalMap,
+            "-c:v", "libwebp",
+            "-lossless", "0",
+            "-compression_level", "6",
+            "-q:v", quality.toString(),
+            "-loop", "0",
+            "-an",
+            "-vsync", "0",
+            outputPath
+        )
+        return cmd
     }
 }

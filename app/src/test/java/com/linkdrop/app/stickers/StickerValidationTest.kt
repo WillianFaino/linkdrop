@@ -1,5 +1,6 @@
 package com.linkdrop.app.stickers
 
+import com.linkdrop.app.domain.model.MediaItemType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -43,5 +44,100 @@ class StickerValidationTest {
         assertTrue(ladder.size >= 4)
         assertEquals(15 to 75, ladder.first())
         assertTrue(ladder.last().first <= 8)
+    }
+
+    @Test
+    fun `StickerSourceType maps media types, mimes, route args, and resolves overrides`() {
+        assertEquals(StickerSourceType.VIDEO, StickerSourceType.fromMediaItemType(MediaItemType.VIDEO))
+        assertEquals(StickerSourceType.GIF, StickerSourceType.fromMediaItemType(MediaItemType.GIF))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.fromMediaItemType(MediaItemType.IMAGE))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.fromMediaItemType(MediaItemType.AUDIO))
+
+        assertEquals(StickerSourceType.GIF, StickerSourceType.fromMimeType("image/gif"))
+        assertEquals(StickerSourceType.GIF, StickerSourceType.fromMimeType(null, "file:///storage/test.GIF?v=1#frag"))
+        assertEquals(StickerSourceType.VIDEO, StickerSourceType.fromMimeType("video/mp4"))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.fromMimeType("image/jpeg"))
+
+        assertEquals(StickerSourceType.GIF, StickerSourceType.fromRouteArg("gif"))
+        assertEquals(StickerSourceType.VIDEO, StickerSourceType.fromRouteArg("VIDEO"))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.fromRouteArg("unknown"))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.fromRouteArg(null))
+
+        assertEquals(StickerSourceType.GIF, StickerSourceType.resolve(StickerSourceType.VIDEO, "image/gif", "content://media/1"))
+        assertEquals(StickerSourceType.VIDEO, StickerSourceType.resolve(StickerSourceType.IMAGE, "video/webm", "content://media/1"))
+        assertEquals(StickerSourceType.IMAGE, StickerSourceType.resolve(StickerSourceType.VIDEO, "image/png", "content://media/1"))
+        assertEquals(StickerSourceType.GIF, StickerSourceType.resolve(StickerSourceType.IMAGE, null, "file:///tmp/anim.gif"))
+        assertEquals(StickerSourceType.VIDEO, StickerSourceType.resolve(StickerSourceType.VIDEO, null, "content://media/42"))
+
+        assertTrue(StickerSourceType.GIF.supportsAnimation)
+        assertTrue(StickerSourceType.VIDEO.supportsAnimation)
+        assertFalse(StickerSourceType.IMAGE.supportsAnimation)
+
+        assertEquals("mp4", StickerSourceType.VIDEO.defaultTempExtension)
+        assertEquals("gif", StickerSourceType.GIF.defaultTempExtension)
+        assertEquals("png", StickerSourceType.IMAGE.defaultTempExtension)
+    }
+
+    @Test
+    fun `clampedRawSpanMs handles normal, minimum, speed cap, and unknown duration fallback`() {
+        assertEquals(4_000L, StickerValidation.clampedRawSpanMs(StickerEditConfig(startMs = 1_000L, endMs = 5_000L, speed = 1f)))
+        assertEquals(500L, StickerValidation.clampedRawSpanMs(StickerEditConfig(startMs = 1_000L, endMs = 1_100L, speed = 1f)))
+        assertEquals(5_000L, StickerValidation.clampedRawSpanMs(StickerEditConfig(startMs = 0L, endMs = 9_000L, speed = 0.5f)))
+        assertEquals(20_000L, StickerValidation.clampedRawSpanMs(StickerEditConfig(startMs = 0L, endMs = 25_000L, speed = 2.0f)))
+        assertEquals(10_000L, StickerValidation.clampedRawSpanMs(StickerEditConfig(startMs = 0L, endMs = 0L, speed = 1f)))
+    }
+
+    @Test
+    fun `buildFfmpegVideoFilter uses post-decode trim for GIF sources`() {
+        val zeroStart = StickerValidation.buildFfmpegVideoFilter(
+            config = StickerEditConfig(startMs = 0L, endMs = 5_000L, speed = 1f),
+            fps = 12,
+            sourceType = StickerSourceType.GIF
+        )
+        assertTrue(zeroStart.startsWith("trim=duration=5.000,setpts=1.0000*(PTS-STARTPTS),fps=12"))
+
+        val nonZeroStart = StickerValidation.buildFfmpegVideoFilter(
+            config = StickerEditConfig(startMs = 1_500L, endMs = 5_500L, speed = 2f),
+            fps = 15,
+            sourceType = StickerSourceType.GIF
+        )
+        assertTrue(nonZeroStart.startsWith("trim=start=1.500:duration=4.000,setpts=0.5000*(PTS-STARTPTS),fps=15"))
+    }
+
+    @Test
+    fun `buildAnimatedFfmpegCommand omits input seek for GIF and maps mask and caption overlays`() {
+        val videoCmd = StickerValidation.buildAnimatedFfmpegCommand(
+            ffmpegBinPath = "/bin/ffmpeg",
+            inputPath = "/tmp/in.mp4",
+            outputPath = "/tmp/out.webp",
+            sourceType = StickerSourceType.VIDEO,
+            config = StickerEditConfig(startMs = 1_000L, endMs = 4_000L),
+            fps = 15,
+            quality = 75
+        )
+        val ssIdx = videoCmd.indexOf("-ss")
+        val inputIdx = videoCmd.indexOf("-i")
+        assertTrue(ssIdx in 0 until inputIdx)
+        assertTrue(videoCmd.contains("-t"))
+        assertEquals("[base]", videoCmd[videoCmd.indexOf("-map") + 1])
+
+        val gifCmd = StickerValidation.buildAnimatedFfmpegCommand(
+            ffmpegBinPath = "/bin/ffmpeg",
+            inputPath = "/tmp/in.gif",
+            outputPath = "/tmp/out.webp",
+            sourceType = StickerSourceType.GIF,
+            config = StickerEditConfig(startMs = 1_000L, endMs = 4_000L),
+            fps = 12,
+            quality = 60,
+            maskPath = "/tmp/mask.png",
+            captionPath = "/tmp/caption.png"
+        )
+        assertFalse(gifCmd.contains("-ss"))
+        assertFalse(gifCmd.contains("-t"))
+        val filterGraph = gifCmd[gifCmd.indexOf("-filter_complex") + 1]
+        assertTrue(filterGraph.contains("trim=start=1.000:duration=3.000"))
+        assertTrue(filterGraph.contains("[base][1:v]alphamerge[shaped]"))
+        assertTrue(filterGraph.contains("[shaped][2:v]overlay=0:0[final]"))
+        assertEquals("[final]", gifCmd[gifCmd.indexOf("-map") + 1])
     }
 }

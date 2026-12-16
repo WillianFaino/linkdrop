@@ -41,6 +41,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.prefs.UserSettings
+import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.ui.screens.CookiesScreen
 import com.linkdrop.app.ui.screens.GalleryScreen
 import com.linkdrop.app.ui.screens.HistoryScreen
@@ -89,10 +90,10 @@ class MainActivity : ComponentActivity() {
                 val currentRoute = backStackEntry?.destination?.route
                 val showBottomBar = TopTab.entries.any { it.route == currentRoute }
 
-                fun openStickerEditor(uriString: String, isVideo: Boolean, packId: String? = null) {
+                fun openStickerEditor(uriString: String, sourceType: StickerSourceType, packId: String? = null) {
                     val encodedUri = Uri.encode(uriString)
                     val encodedPack = Uri.encode(packId.orEmpty())
-                    navController.navigate("sticker_editor?uri=$encodedUri&video=$isVideo&packId=$encodedPack")
+                    navController.navigate("sticker_editor?uri=$encodedUri&sourceType=${sourceType.name}&packId=$encodedPack")
                 }
 
                 Scaffold(
@@ -139,14 +140,14 @@ class MainActivity : ComponentActivity() {
                         composable(TopTab.GALLERY.route) {
                             GalleryScreen(
                                 app = app,
-                                onCreateSticker = { uri, isVideo -> openStickerEditor(uri, isVideo) }
+                                onCreateSticker = { uri, sourceType -> openStickerEditor(uri, sourceType) }
                             )
                         }
                         composable(TopTab.STICKERS.route) {
                             StickersScreen(
                                 app = app,
-                                onOpenStickerEditor = { uri, isVideo, packId ->
-                                    openStickerEditor(uri, isVideo, packId)
+                                onOpenStickerEditor = { uri, sourceType, packId ->
+                                    openStickerEditor(uri, sourceType, packId)
                                 }
                             )
                         }
@@ -171,20 +172,23 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         composable(
-                            route = "sticker_editor?uri={uri}&video={video}&packId={packId}",
+                            route = "sticker_editor?uri={uri}&sourceType={sourceType}&packId={packId}",
                             arguments = listOf(
                                 navArgument("uri") { type = NavType.StringType; defaultValue = "" },
-                                navArgument("video") { type = NavType.BoolType; defaultValue = false },
+                                navArgument("sourceType") {
+                                    type = NavType.StringType
+                                    defaultValue = StickerSourceType.IMAGE.name
+                                },
                                 navArgument("packId") { type = NavType.StringType; defaultValue = "" }
                             )
                         ) { entry ->
                             val rawUri = Uri.decode(entry.arguments?.getString("uri").orEmpty())
-                            val isVideo = entry.arguments?.getBoolean("video") ?: false
+                            val sourceType = StickerSourceType.fromRouteArg(entry.arguments?.getString("sourceType"))
                             val rawPack = Uri.decode(entry.arguments?.getString("packId").orEmpty()).ifBlank { null }
                             StickerEditorScreen(
                                 app = app,
                                 sourceUriString = rawUri,
-                                isSourceVideo = isVideo,
+                                sourceType = sourceType,
                                 preselectedPackId = rawPack,
                                 onBack = { navController.popBackStack() },
                                 onSavedToPack = {

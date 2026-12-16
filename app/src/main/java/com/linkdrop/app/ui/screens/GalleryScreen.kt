@@ -79,6 +79,7 @@ import com.linkdrop.app.domain.GalleryTypeFilter
 import com.linkdrop.app.domain.model.DownloadStatus
 import com.linkdrop.app.domain.model.MediaItemType
 import com.linkdrop.app.domain.model.SocialPlatform
+import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.ui.components.EmbeddedAudioPlayer
 import com.linkdrop.app.ui.components.EmbeddedVideoPlayer
 import com.linkdrop.app.ui.theme.platformBrandColor
@@ -88,7 +89,7 @@ import kotlinx.serialization.json.Json
 @Composable
 fun GalleryScreen(
     app: LinkDropApplication,
-    onCreateSticker: (uriString: String, isVideo: Boolean) -> Unit = { _, _ -> }
+    onCreateSticker: (uriString: String, sourceType: StickerSourceType) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -230,7 +231,14 @@ fun GalleryScreen(
             onDelete = { pendingDeleteItem = item },
             onCreateSticker = {
                 selectedItem = null
-                onCreateSticker(item.uriString, item.mediaType == MediaItemType.VIDEO || item.mediaType == MediaItemType.GIF)
+                onCreateSticker(
+                    item.uriString,
+                    StickerSourceType.resolve(
+                        hint = StickerSourceType.fromMediaItemType(item.mediaType),
+                        detectedMimeType = item.mimeType,
+                        uriString = item.uriString
+                    )
+                )
             }
         )
     }

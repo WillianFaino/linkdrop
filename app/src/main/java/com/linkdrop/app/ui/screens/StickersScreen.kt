@@ -68,13 +68,14 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.db.StickerItemEntity
 import com.linkdrop.app.data.db.StickerPackEntity
 import com.linkdrop.app.data.prefs.UserSettings
+import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.stickers.StickerValidation
 import kotlinx.coroutines.launch
 
 @Composable
 fun StickersScreen(
     app: LinkDropApplication,
-    onOpenStickerEditor: (uriString: String, isVideo: Boolean, preselectedPackId: String?) -> Unit
+    onOpenStickerEditor: (uriString: String, sourceType: StickerSourceType, preselectedPackId: String?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -92,9 +93,9 @@ fun StickersScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
-            val isVideo = mime.startsWith("video/") || mime == "image/gif"
-            onOpenStickerEditor(uri.toString(), isVideo, activePackId)
+            val mime = context.contentResolver.getType(uri)
+            val sourceType = StickerSourceType.fromMimeType(mime, uri.toString())
+            onOpenStickerEditor(uri.toString(), sourceType, activePackId)
         }
     }
 

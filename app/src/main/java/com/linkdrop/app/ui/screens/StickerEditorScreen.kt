@@ -1,10 +1,12 @@
 package com.linkdrop.app.ui.screens
 
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -51,6 +53,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -58,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -69,11 +73,14 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.stickers.GeneratedStickerPreview
+import com.linkdrop.app.stickers.GifMetadataParser
 import com.linkdrop.app.stickers.StickerCropMode
 import com.linkdrop.app.stickers.StickerEditConfig
 import com.linkdrop.app.stickers.StickerShape
+import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.stickers.StickerTextPosition
 import com.linkdrop.app.stickers.StickerValidation
 import com.linkdrop.app.ui.components.MediaPlayerUiUtils
@@ -90,7 +97,7 @@ import java.util.Locale
 fun StickerEditorScreen(
     app: LinkDropApplication,
     sourceUriString: String,
-    isSourceVideo: Boolean,
+    sourceType: StickerSourceType,
     preselectedPackId: String?,
     onBack: () -> Unit,
     onSavedToPack: (String) -> Unit
@@ -98,39 +105,112 @@ fun StickerEditorScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sourceUri = remember(sourceUriString) { Uri.parse(sourceUriString) }
+    val resolvedSourceType = remember(sourceUriString, sourceType) {
+        StickerSourceType.resolve(
+            hint = sourceType,
+            detectedMimeType = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull(),
+            uriString = sourceUriString
+        )
+    }
     val allPacks by app.stickerPackRepository.observeAllPacks().collectAsState(initial = emptyList())
 
-    var totalDurationMs by remember { mutableStateOf(if (isSourceVideo) 10_000L else 0L) }
-    LaunchedEffect(sourceUriString, isSourceVideo) {
-        if (isSourceVideo) {
-            totalDurationMs = withContext(Dispatchers.IO) {
-                val r = MediaMetadataRetriever()
-                try {
-                    r.setDataSource(context, sourceUri)
-                    (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L)
-                        .coerceAtLeast(1_000L)
-                } catch (_: Exception) {
-                    10_000L
-                } finally {
-                    runCatching { r.release() }
+    var totalDurationMs by remember(sourceUriString, resolvedSourceType) {
+        mutableStateOf(if (resolvedSourceType == StickerSourceType.VIDEO) 10_000L else 0L)
+    }
+    var isDurationLoaded by remember(sourceUriString, resolvedSourceType) {
+        mutableStateOf(resolvedSourceType == StickerSourceType.IMAGE)
+    }
+    LaunchedEffect(sourceUriString, resolvedSourceType) {
+        when (resolvedSourceType) {
+            StickerSourceType.VIDEO -> {
+                totalDurationMs = withContext(Dispatchers.IO) {
+                    val r = MediaMetadataRetriever()
+                    try {
+                        r.setDataSource(context, sourceUri)
+                        (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L)
+                            .coerceAtLeast(1_000L)
+                    } catch (_: Exception) {
+                        10_000L
+                    } finally {
+                        runCatching { r.release() }
+                    }
                 }
+                isDurationLoaded = true
+            }
+
+            StickerSourceType.GIF -> {
+                totalDurationMs = withContext(Dispatchers.IO) {
+                    GifMetadataParser.readMetadata(context, sourceUri)?.durationMs ?: 0L
+                }
+                isDurationLoaded = true
+            }
+
+            StickerSourceType.IMAGE -> {
+                totalDurationMs = 0L
+                isDurationLoaded = true
             }
         }
     }
 
-    var config by remember(isSourceVideo) {
+    var config by remember(sourceUriString, resolvedSourceType) {
         mutableStateOf(
             StickerEditConfig(
-                isAnimated = isSourceVideo,
+                isAnimated = resolvedSourceType.supportsAnimation,
                 startMs = 0L,
-                endMs = if (isSourceVideo) 5_000L else 0L
+                endMs = when (resolvedSourceType) {
+                    StickerSourceType.VIDEO -> 5_000L
+                    StickerSourceType.GIF -> StickerValidation.MAX_DURATION_MS
+                    StickerSourceType.IMAGE -> 0L
+                }
             )
         )
     }
 
-    LaunchedEffect(totalDurationMs) {
-        if (isSourceVideo && config.endMs > totalDurationMs) {
-            config = config.copy(endMs = minOf(totalDurationMs, 5_000L))
+    LaunchedEffect(totalDurationMs, isDurationLoaded, resolvedSourceType) {
+        if (isDurationLoaded && resolvedSourceType.supportsAnimation) {
+            if (totalDurationMs > 0L) {
+                val defaultMaxEnd = if (resolvedSourceType == StickerSourceType.VIDEO) {
+                    minOf(totalDurationMs, 5_000L)
+                } else {
+                    minOf(totalDurationMs, StickerValidation.MAX_DURATION_MS)
+                }
+                if (config.endMs > totalDurationMs || config.endMs <= config.startMs) {
+                    val safeStart = config.startMs.coerceIn(
+                        0L,
+                        (totalDurationMs - StickerValidation.MIN_DURATION_MS).coerceAtLeast(0L)
+                    )
+                    config = config.copy(
+                        startMs = safeStart,
+                        endMs = defaultMaxEnd.coerceAtLeast(safeStart)
+                    )
+                }
+            } else if (resolvedSourceType == StickerSourceType.GIF) {
+                config = config.copy(startMs = 0L, endMs = 0L)
+            }
+        }
+    }
+
+    val staticFrameKey = if (!config.isAnimated && resolvedSourceType != StickerSourceType.IMAGE) {
+        if (resolvedSourceType == StickerSourceType.VIDEO) config.startMs else 0L
+    } else {
+        -1L
+    }
+    val staticPreviewState by produceState<Pair<Boolean, Bitmap?>>(
+        initialValue = false to null,
+        sourceUriString,
+        resolvedSourceType,
+        staticFrameKey
+    ) {
+        if (staticFrameKey >= 0L) {
+            value = false to null
+            val bmp = app.stickerConverter.loadStaticPreviewBitmap(
+                sourceUri = sourceUri,
+                sourceType = resolvedSourceType,
+                frameTimeMs = staticFrameKey
+            )
+            value = true to bmp
+        } else {
+            value = false to null
         }
     }
 
@@ -157,7 +237,7 @@ fun StickerEditorScreen(
         isBusy = true
         scope.launch {
             runCatching {
-                app.stickerConverter.generatePreview(sourceUri, isSourceVideo, newConfig)
+                app.stickerConverter.generatePreview(sourceUri, resolvedSourceType, newConfig)
             }.onSuccess { generatedPreview = it }
                 .onFailure { Toast.makeText(context, it.message ?: "Erro ao gerar figurinha", Toast.LENGTH_LONG).show() }
             isBusy = false
@@ -241,21 +321,73 @@ fun StickerEditorScreen(
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (isSourceVideo && config.isAnimated) {
-                        LoopingTrimPreviewPlayer(
-                            uri = sourceUri,
-                            startMs = config.startMs,
-                            endMs = config.endMs,
-                            speed = config.speed,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    val previewContentScale = if (config.cropMode == StickerCropMode.FILL_SQUARE) {
+                        ContentScale.Crop
                     } else {
-                        AsyncImage(
-                            model = sourceUri,
-                            contentDescription = "Preview",
-                            contentScale = if (config.cropMode == StickerCropMode.FILL_SQUARE) ContentScale.Crop else ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                        ContentScale.Fit
+                    }
+                    when {
+                        resolvedSourceType == StickerSourceType.VIDEO && config.isAnimated -> {
+                            LoopingTrimPreviewPlayer(
+                                uri = sourceUri,
+                                startMs = config.startMs,
+                                endMs = config.endMs,
+                                speed = config.speed,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        resolvedSourceType == StickerSourceType.GIF && config.isAnimated -> {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(sourceUri)
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = "Preview GIF animado",
+                                contentScale = previewContentScale,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        resolvedSourceType == StickerSourceType.IMAGE -> {
+                            AsyncImage(
+                                model = sourceUri,
+                                contentDescription = "Preview",
+                                contentScale = previewContentScale,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        else -> {
+                            val (loaded, staticBmp) = staticPreviewState
+                            when {
+                                staticBmp != null -> {
+                                    Image(
+                                        bitmap = staticBmp.asImageBitmap(),
+                                        contentDescription = "Preview estática",
+                                        contentScale = previewContentScale,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+
+                                !loaded -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+
+                                else -> {
+                                    Text(
+                                        text = "Não foi possível carregar a prévia estática",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (config.captionText.isNotBlank() && config.captionPosition != StickerTextPosition.NONE) {
@@ -273,7 +405,7 @@ fun StickerEditorScreen(
                     }
                 }
 
-                if (isSourceVideo) {
+                if (resolvedSourceType.supportsAnimation) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -289,27 +421,34 @@ fun StickerEditorScreen(
                     }
                 }
 
-                if (isSourceVideo && config.isAnimated) {
-                    val maxSpan = (StickerValidation.MAX_DURATION_MS * config.speed).toLong().coerceAtMost(totalDurationMs)
-                    val effMs = StickerValidation.effectiveDurationMs(config.startMs, config.endMs, config.speed)
-                    val isSweetSpot = effMs in StickerValidation.RECOMMENDED_MIN_MS..StickerValidation.RECOMMENDED_MAX_MS
-                    val effLabel = String.format(Locale.US, "%.1fs", effMs / 1000f)
-                    Text(
-                        text = "Trecho: ${MediaPlayerUiUtils.formatDurationMs(config.startMs)} → ${MediaPlayerUiUtils.formatDurationMs(config.endMs)} (final: $effLabel · ${if (isSweetSpot) "ideal 3–6s ✓" else "máx 10s"})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (isSweetSpot) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                    RangeSlider(
-                        value = config.startMs.toFloat()..config.endMs.toFloat().coerceAtMost(totalDurationMs.toFloat()),
-                        onValueChange = { range ->
-                            var s = range.start.toLong().coerceAtLeast(0L)
-                            var e = range.endInclusive.toLong().coerceAtMost(totalDurationMs)
-                            if (e - s < StickerValidation.MIN_DURATION_MS) e = (s + StickerValidation.MIN_DURATION_MS).coerceAtMost(totalDurationMs)
-                            if (e - s > maxSpan) e = s + maxSpan
-                            config = config.copy(startMs = s, endMs = e)
-                        },
-                        valueRange = 0f..totalDurationMs.toFloat().coerceAtLeast(1_000f)
-                    )
+                if (resolvedSourceType.supportsAnimation && config.isAnimated) {
+                    if (totalDurationMs > StickerValidation.MIN_DURATION_MS) {
+                        val maxSpan = (StickerValidation.MAX_DURATION_MS * config.speed).toLong()
+                            .coerceIn(StickerValidation.MIN_DURATION_MS, totalDurationMs)
+                        val safeStart = config.startMs.coerceIn(0L, totalDurationMs)
+                        val safeEnd = config.endMs.coerceIn(safeStart, totalDurationMs)
+                        val effMs = StickerValidation.effectiveDurationMs(safeStart, safeEnd, config.speed)
+                        val isSweetSpot = effMs in StickerValidation.RECOMMENDED_MIN_MS..StickerValidation.RECOMMENDED_MAX_MS
+                        val effLabel = String.format(Locale.US, "%.1fs", effMs / 1000f)
+                        Text(
+                            text = "Trecho: ${MediaPlayerUiUtils.formatDurationMs(safeStart)} → ${MediaPlayerUiUtils.formatDurationMs(safeEnd)} (final: $effLabel · ${if (isSweetSpot) "ideal 3–6s ✓" else "máx 10s"})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (isSweetSpot) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        RangeSlider(
+                            value = safeStart.toFloat()..safeEnd.toFloat(),
+                            onValueChange = { range ->
+                                val s = range.start.toLong().coerceIn(0L, totalDurationMs)
+                                var e = range.endInclusive.toLong().coerceIn(s, totalDurationMs)
+                                if (e - s < StickerValidation.MIN_DURATION_MS) {
+                                    e = (s + StickerValidation.MIN_DURATION_MS).coerceAtMost(totalDurationMs)
+                                }
+                                if (e - s > maxSpan) e = s + maxSpan
+                                config = config.copy(startMs = s, endMs = e)
+                            },
+                            valueRange = 0f..totalDurationMs.toFloat()
+                        )
+                    }
 
                     Text("Velocidade", style = MaterialTheme.typography.labelLarge)
                     Row(
@@ -319,11 +458,32 @@ fun StickerEditorScreen(
                         listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { spd ->
                             FilterChip(
                                 selected = config.speed == spd,
-                                onClick = { config = config.copy(speed = spd) },
+                                onClick = {
+                                    if (totalDurationMs > 0L) {
+                                        val maxSpanForSpeed = (StickerValidation.MAX_DURATION_MS * spd).toLong()
+                                            .coerceIn(StickerValidation.MIN_DURATION_MS, totalDurationMs)
+                                        val clampedEnd = minOf(
+                                            config.endMs,
+                                            config.startMs + maxSpanForSpeed,
+                                            totalDurationMs
+                                        ).coerceAtLeast(config.startMs)
+                                        config = config.copy(speed = spd, endMs = clampedEnd)
+                                    } else {
+                                        config = config.copy(speed = spd)
+                                    }
+                                },
                                 label = { Text("${spd}x") },
                                 colors = chipColors
                             )
                         }
+                    }
+
+                    if (resolvedSourceType == StickerSourceType.GIF) {
+                        Text(
+                            text = "Recorte e velocidade do GIF são aplicados ao gerar a prévia no WhatsApp.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 

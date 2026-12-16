@@ -24,7 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
@@ -38,14 +37,19 @@ class StickerConverter(
 
     suspend fun generatePreview(
         sourceUri: Uri,
-        isSourceVideo: Boolean,
+        sourceType: StickerSourceType,
         config: StickerEditConfig
     ): GeneratedStickerPreview = withContext(Dispatchers.IO) {
+        val resolvedType = StickerSourceType.resolve(
+            hint = sourceType,
+            detectedMimeType = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull(),
+            uriString = sourceUri.toString()
+        )
         workDir.listFiles()?.forEach { it.deleteRecursively() }
         val outWebp = File(workDir, "preview_${System.currentTimeMillis()}.webp")
 
         if (!config.isAnimated) {
-            val rawBitmap = loadStaticBitmap(sourceUri, isSourceVideo, config.startMs)
+            val rawBitmap = loadStaticBitmap(sourceUri, resolvedType, config.startMs, maxDimensionPx = null)
             val segmented = if (config.removeBackground) {
                 backgroundRemover.removeBackground(rawBitmap)
             } else {
@@ -67,38 +71,125 @@ class StickerConverter(
             )
         } else {
             ytDlpEngine.ensureInitialized()
-            val inputFile = copyUriToTempFile(sourceUri, if (isSourceVideo) "mp4" else "gif")
+            val inputFile = copyUriToTempFile(sourceUri, resolvedType.defaultTempExtension)
             try {
-                encodeAnimatedWebpAdaptive(inputFile, outWebp, config)
+                encodeAnimatedWebpAdaptive(inputFile, outWebp, config, resolvedType)
             } finally {
                 inputFile.delete()
             }
         }
     }
 
-    private fun loadStaticBitmap(uri: Uri, isVideo: Boolean, frameTimeMs: Long): Bitmap {
-        if (isVideo) {
+    suspend fun loadStaticPreviewBitmap(
+        sourceUri: Uri,
+        sourceType: StickerSourceType,
+        frameTimeMs: Long = 0L,
+        maxDimensionPx: Int = 1024
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val resolvedType = StickerSourceType.resolve(
+            hint = sourceType,
+            detectedMimeType = runCatching { context.contentResolver.getType(sourceUri) }.getOrNull(),
+            uriString = sourceUri.toString()
+        )
+        runCatching {
+            loadStaticBitmap(sourceUri, resolvedType, frameTimeMs, maxDimensionPx)
+        }.getOrNull()
+    }
+
+    private fun loadStaticBitmap(
+        uri: Uri,
+        sourceType: StickerSourceType,
+        frameTimeMs: Long,
+        maxDimensionPx: Int? = null
+    ): Bitmap {
+        if (sourceType == StickerSourceType.VIDEO) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)
-                return retriever.getFrameAtTime(frameTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                    ?: retriever.getFrameAtTime(0L)
-                    ?: throw IllegalStateException("Não foi possível extrair frame do vídeo.")
+                val timeUs = frameTimeMs.coerceAtLeast(0L) * 1000L
+                val frame = if (maxDimensionPx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        timeUs,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxDimensionPx,
+                        maxDimensionPx
+                    ) ?: retriever.getScaledFrameAtTime(
+                        0L,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        maxDimensionPx,
+                        maxDimensionPx
+                    )
+                } else {
+                    retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L)
+                } ?: throw IllegalStateException("Não foi possível extrair frame do vídeo.")
+                return ensureSoftwareArgb8888(frame)
             } finally {
                 runCatching { retriever.release() }
             }
         }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+            val decoded = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.isMutableRequired = true
+                if (maxDimensionPx != null) {
+                    val w = info.size.width
+                    val h = info.size.height
+                    val largest = max(w, h)
+                    if (largest > maxDimensionPx && w > 0 && h > 0) {
+                        val scale = maxDimensionPx.toFloat() / largest.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
             }
+            ensureSoftwareArgb8888(decoded)
         } else {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
+            val sampleSize = if (maxDimensionPx != null) {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, boundsOpts)
+                }
+                calculateInSampleSize(boundsOpts.outWidth, boundsOpts.outHeight, maxDimensionPx)
+            } else {
+                1
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+                inMutable = true
+                inSampleSize = sampleSize
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: throw IllegalStateException("Não foi possível abrir a imagem.")
+            ensureSoftwareArgb8888(decoded)
         }
+    }
+
+    private fun ensureSoftwareArgb8888(bitmap: Bitmap): Bitmap {
+        val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            bitmap.config == Bitmap.Config.HARDWARE
+        if (!isHardware && bitmap.config == Bitmap.Config.ARGB_8888 && bitmap.isMutable) {
+            return bitmap
+        }
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            ?: throw IllegalStateException("Não foi possível converter bitmap para ARGB_8888.")
+        bitmap.recycle()
+        return copy
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        if (width <= 0 || height <= 0 || maxDim <= 0) return 1
+        var sample = 1
+        var largest = max(width, height)
+        while (largest / 2 >= maxDim) {
+            sample *= 2
+            largest /= 2
+        }
+        return sample
     }
 
     private fun composeStaticStickerBitmap(src: Bitmap, config: StickerEditConfig): Bitmap {
@@ -166,7 +257,8 @@ class StickerConverter(
     private fun encodeAnimatedWebpAdaptive(
         inputFile: File,
         outFile: File,
-        config: StickerEditConfig
+        config: StickerEditConfig,
+        sourceType: StickerSourceType
     ): GeneratedStickerPreview {
         val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
         val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
@@ -177,67 +269,22 @@ class StickerConverter(
         val hasCaption = config.captionText.isNotBlank() && config.captionPosition != StickerTextPosition.NONE
         val captionFile = if (hasCaption) createCaptionOverlayPng(config) else null
 
-        val rawSpanMs = (config.endMs - config.startMs).coerceIn(
-            StickerValidation.MIN_DURATION_MS,
-            (StickerValidation.MAX_DURATION_MS * config.speed).toLong()
-        )
-        val startSec = String.format(Locale.US, "%.3f", config.startMs.coerceAtLeast(0L) / 1000.0)
-        val spanSec = String.format(Locale.US, "%.3f", rawSpanMs / 1000.0)
-
         val ladder = StickerValidation.buildAdaptiveQualityLadder(config.targetFps, config.qualityLevel)
         var lastResult: GeneratedStickerPreview? = null
 
         try {
             for ((fps, quality) in ladder) {
                 if (outFile.exists()) outFile.delete()
-                val cmd = mutableListOf(
-                    ffmpegBin.absolutePath,
-                    "-y",
-                    "-ss", startSec,
-                    "-t", spanSec,
-                    "-i", inputFile.absolutePath
-                )
-                var nextInputIndex = 1
-                val maskIdx = if (maskFile != null) {
-                    cmd += listOf("-i", maskFile.absolutePath)
-                    nextInputIndex++
-                } else -1
-                val capIdx = if (captionFile != null) {
-                    cmd += listOf("-i", captionFile.absolutePath)
-                    nextInputIndex++
-                } else -1
-
-                val baseFilter = StickerValidation.buildFfmpegVideoFilter(config, fps)
-                val filterComplex = buildString {
-                    append("[0:v]").append(baseFilter)
-                    var currentLabel = "base"
-                    append("[").append(currentLabel).append("]")
-                    if (maskIdx >= 0) {
-                        append(";[").append(currentLabel).append("][").append(maskIdx).append(":v]alphamerge[shaped]")
-                        currentLabel = "shaped"
-                    }
-                    if (capIdx >= 0) {
-                        append(";[").append(currentLabel).append("][").append(capIdx).append(":v]overlay=0:0[final]")
-                        currentLabel = "final"
-                    }
-                }
-                val finalMap = when {
-                    capIdx >= 0 -> "[final]"
-                    maskIdx >= 0 -> "[shaped]"
-                    else -> "[base]"
-                }
-
-                cmd += listOf(
-                    "-filter_complex", filterComplex,
-                    "-map", finalMap,
-                    "-c:v", "libwebp",
-                    "-lossless", "0",
-                    "-compression_level", "6",
-                    "-q:v", quality.toString(),
-                    "-loop", "0",
-                    "-an",
-                    "-vsync", "0",
-                    outFile.absolutePath
+                val cmd = StickerValidation.buildAnimatedFfmpegCommand(
+                    ffmpegBinPath = ffmpegBin.absolutePath,
+                    inputPath = inputFile.absolutePath,
+                    outputPath = outFile.absolutePath,
+                    sourceType = sourceType,
+                    config = config,
+                    fps = fps,
+                    quality = quality,
+                    maskPath = maskFile?.absolutePath,
+                    captionPath = captionFile?.absolutePath
                 )
 
                 val pb = ProcessBuilder(cmd).redirectErrorStream(true)
