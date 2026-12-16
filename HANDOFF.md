@@ -1,11 +1,11 @@
 # HANDOFF — LinkDrop (`com.linkdrop.app`)
 
-Guia de continuidade para trabalhar no LinkDrop a partir do projeto remoto na nuvem (ou desktop), sem perder o histórico construído da `v0.1.0` até a `v0.8.1`.
+Guia de continuidade para trabalhar no LinkDrop a partir do projeto remoto na nuvem (ou desktop), sem perder o histórico construído da `v0.1.0` até a `v0.8.2`.
 
 ## 1. Visão geral do projeto
 
 - **App:** LinkDrop (`com.linkdrop.app`) — aplicativo Android pessoal (Kotlin + Jetpack Compose + Material 3) para baixar vídeos, GIFs animados, áudios, imagens e carrosséis de redes sociais a partir de qualquer link, com prévia/player no Bottom Sheet, thumbnails na fila e histórico, acesso ao link original em falhas, galeria e player embutidos, fila de downloads real, criador/gerenciador de figurinhas para WhatsApp e auto-atualizador de APK pelo GitHub Releases.
-- **Versão atual:** `v0.8.1` (`versionCode = 11`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`) — hotfix sobre a release [`v0.8.0`](https://github.com/WillianFaino/linkdrop/releases/tag/v0.8.0).
+- **Versão atual:** `v0.8.2` (`versionCode = 12`, `compileSdk = 35`, `minSdk = 26`, `targetSdk = 35`) — hotfix sobre a release [`v0.8.1`](https://github.com/WillianFaino/linkdrop/releases/tag/v0.8.1).
 - **Identidade visual:** **Obsidian Mint** (`#0C0F12` / `#111519` / `#161B20` + esmeralda/menta `#10B981` / `#34D399`, `useDynamicColor = false` por padrão com toggle opcional para Material You).
 - **Idioma da UI e das conversas:** Português do Brasil (PT-BR), direto ao ponto.
 
@@ -50,3 +50,5 @@ Todas as especificações e contratos já aprovados estão salvos no repositóri
 
 - **Corrigido na `v0.8.0` (aguardando confirmação visual no aparelho/emulador):** bug da preview preta em GIFs na tela **Criar Figurinha** ([`docs/bugs/gif-sticker-preview-black.md`](docs/bugs/gif-sticker-preview-black.md)), corrigido separando `StickerSourceType` (`IMAGE`, `GIF`, `VIDEO`), lendo duração real via `GifMetadataParser`, exibindo prévia animada via Coil / estática congelada via `Bitmap` e corrigindo conversão WebP estática e animada no `StickerConverter`.
 - **Corrigido na `v0.8.1`:** travamento/lentidão extrema ao converter GIF/vídeo animado para figurinha WebP no `StickerConverter` (`libwebp_anim`, `-pix_fmt yuva420p`, `-compression_level 3`, `-nostdin`, `-ignore_loop 1`, `-fps_mode passthrough`, `-t` na saída, `chooseNextLadderIndex` com salto de overshoot, timeout de 45s por tentativa e 30s na inicialização do `ytDlpEngine`, dreno não-bloqueante de log, progresso em tempo real e botão "Cancelar conversão" + cancelamento no `onDispose` da `StickerEditorScreen`).
+
+- **Corrigido na `v0.8.2`:** falha silenciosa ao exportar pacotes para o WhatsApp ("nada acontece"): trocado `context.startActivity` por `ActivityResultContracts.StartActivityForResult()` (WhatsApp exige `callingActivity != null`), alinhado o `StickerPackContentProvider` ao contrato oficial (`whatsapp_will_not_cache_stickers`, `sticker_accessibility_text`, cursor não-nulo em pack único e `openFile` com validação de caminho), adicionada validação prévia do pacote/ícone de bandeja (`preparePackForWhatsAppExport`), suporte a WhatsApp Consumer/Business + leitura do status de whitelist (`WhatsAppStickerIntegration`), tratamento visível de erros e botões claros ("Adicionar ao WhatsApp" / "Atualizar no WhatsApp").

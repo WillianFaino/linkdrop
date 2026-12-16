@@ -46,16 +46,22 @@ class StickerPackContentProvider : ContentProvider() {
                 buildPacksCursor(uri, packs)
             }
             CODE_METADATA_ONE -> {
-                val packId = uri.lastPathSegment ?: return null
-                val pack = runBlocking { dao.getPackById(packId) } ?: return null
-                buildPacksCursor(uri, listOf(pack))
+                val packId = uri.lastPathSegment ?: return buildPacksCursor(uri, emptyList())
+                val pack = runBlocking { dao.getPackById(packId) }
+                buildPacksCursor(uri, listOfNotNull(pack))
             }
             CODE_STICKERS -> {
                 val packId = uri.lastPathSegment ?: return null
                 val items = runBlocking { dao.getStickersInPackOnce(packId) }
-                val cursor = MatrixCursor(arrayOf("sticker_file_name", "sticker_emoji"))
+                val cursor = MatrixCursor(STICKER_COLUMNS)
                 items.forEach { item ->
-                    cursor.addRow(arrayOf<Any>(item.fileName, item.emojis))
+                    cursor.addRow(
+                        arrayOf<Any>(
+                            item.fileName,
+                            item.emojis.ifBlank { "✨,😂" },
+                            ""
+                        )
+                    )
                 }
                 cursor.setNotificationUri(ctx.contentResolver, uri)
                 cursor
@@ -66,15 +72,43 @@ class StickerPackContentProvider : ContentProvider() {
 
     override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor? {
         if (matcher.match(uri) != CODE_STICKER_ASSET) return null
+        val pfd = openFile(uri, mode)
+        return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+    }
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        val file = resolveAssetFile(uri)
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    private fun resolveAssetFile(uri: Uri): File {
+        if (matcher.match(uri) != CODE_STICKER_ASSET) {
+            throw FileNotFoundException("Invalid sticker asset URI: $uri")
+        }
         val segments = uri.pathSegments
-        if (segments.size < 3) throw FileNotFoundException("Invalid sticker asset URI: $uri")
+        if (segments.size != 3) {
+            throw FileNotFoundException("Invalid sticker asset URI: $uri")
+        }
         val packId = segments[1]
         val fileName = segments[2]
+        if (
+            packId.isBlank() ||
+            fileName.isBlank() ||
+            packId.contains("..") ||
+            packId.contains('/') ||
+            packId.contains('\\') ||
+            fileName.contains("..") ||
+            fileName.contains('/') ||
+            fileName.contains('\\')
+        ) {
+            throw FileNotFoundException("Unsafe sticker asset URI: $uri")
+        }
         val ctx = context ?: throw FileNotFoundException("Missing context")
         val file = File(File(File(ctx.filesDir, "stickers"), packId), fileName)
-        if (!file.exists()) throw FileNotFoundException("Sticker asset not found: ${file.absolutePath}")
-        val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        if (!file.exists()) {
+            throw FileNotFoundException("Sticker asset not found: ${file.absolutePath}")
+        }
+        return file
     }
 
     override fun getType(uri: Uri): String? = when (matcher.match(uri)) {
@@ -90,28 +124,13 @@ class StickerPackContentProvider : ContentProvider() {
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
     private fun buildPacksCursor(uri: Uri, packs: List<StickerPackEntity>): Cursor {
-        val columns = arrayOf(
-            "sticker_pack_identifier",
-            "sticker_pack_name",
-            "sticker_pack_publisher",
-            "sticker_pack_icon",
-            "android_play_store_link",
-            "ios_app_download_link",
-            "sticker_pack_publisher_email",
-            "sticker_pack_publisher_website",
-            "sticker_pack_privacy_policy_website",
-            "sticker_pack_license_agreement_website",
-            "image_data_version",
-            "avoid_cache",
-            "animated_sticker_pack"
-        )
-        val cursor = MatrixCursor(columns)
+        val cursor = MatrixCursor(METADATA_COLUMNS)
         packs.forEach { p ->
             cursor.addRow(
                 arrayOf<Any>(
                     p.id,
-                    p.name,
-                    p.publisher,
+                    p.name.trim().ifBlank { "Minhas Figurinhas" }.take(128),
+                    p.publisher.trim().ifBlank { "LinkDrop" }.take(128),
                     p.trayIconFile,
                     "",
                     "",
@@ -137,5 +156,45 @@ class StickerPackContentProvider : ContentProvider() {
         private const val CODE_METADATA_ONE = 2
         private const val CODE_STICKERS = 3
         private const val CODE_STICKER_ASSET = 4
+
+        const val COL_PACK_IDENTIFIER = "sticker_pack_identifier"
+        const val COL_PACK_NAME = "sticker_pack_name"
+        const val COL_PACK_PUBLISHER = "sticker_pack_publisher"
+        const val COL_PACK_ICON = "sticker_pack_icon"
+        const val COL_ANDROID_PLAY_STORE_LINK = "android_play_store_link"
+        const val COL_IOS_APP_DOWNLOAD_LINK = "ios_app_download_link"
+        const val COL_PUBLISHER_EMAIL = "sticker_pack_publisher_email"
+        const val COL_PUBLISHER_WEBSITE = "sticker_pack_publisher_website"
+        const val COL_PRIVACY_POLICY_WEBSITE = "sticker_pack_privacy_policy_website"
+        const val COL_LICENSE_AGREEMENT_WEBSITE = "sticker_pack_license_agreement_website"
+        const val COL_IMAGE_DATA_VERSION = "image_data_version"
+        const val COL_AVOID_CACHE = "whatsapp_will_not_cache_stickers"
+        const val COL_ANIMATED_STICKER_PACK = "animated_sticker_pack"
+
+        const val COL_STICKER_FILE_NAME = "sticker_file_name"
+        const val COL_STICKER_EMOJI = "sticker_emoji"
+        const val COL_STICKER_ACCESSIBILITY_TEXT = "sticker_accessibility_text"
+
+        val METADATA_COLUMNS = arrayOf(
+            COL_PACK_IDENTIFIER,
+            COL_PACK_NAME,
+            COL_PACK_PUBLISHER,
+            COL_PACK_ICON,
+            COL_ANDROID_PLAY_STORE_LINK,
+            COL_IOS_APP_DOWNLOAD_LINK,
+            COL_PUBLISHER_EMAIL,
+            COL_PUBLISHER_WEBSITE,
+            COL_PRIVACY_POLICY_WEBSITE,
+            COL_LICENSE_AGREEMENT_WEBSITE,
+            COL_IMAGE_DATA_VERSION,
+            COL_AVOID_CACHE,
+            COL_ANIMATED_STICKER_PACK
+        )
+
+        val STICKER_COLUMNS = arrayOf(
+            COL_STICKER_FILE_NAME,
+            COL_STICKER_EMOJI,
+            COL_STICKER_ACCESSIBILITY_TEXT
+        )
     }
 }

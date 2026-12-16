@@ -6,7 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import com.linkdrop.app.BuildConfig
+import android.graphics.ImageDecoder
+import android.os.Build
 import com.linkdrop.app.data.db.StickerDao
 import com.linkdrop.app.data.db.StickerItemEntity
 import com.linkdrop.app.data.db.StickerPackEntity
@@ -53,8 +54,8 @@ class StickerPackRepository(
 
         val entity = StickerPackEntity(
             id = packId,
-            name = name.trim().ifBlank { "Minhas Figurinhas" },
-            publisher = publisher.trim().ifBlank { "LinkDrop" },
+            name = name.trim().ifBlank { "Minhas Figurinhas" }.take(128),
+            publisher = publisher.trim().ifBlank { "LinkDrop" }.take(128),
             isAnimated = isAnimated,
             trayIconFile = trayName
         )
@@ -155,17 +156,68 @@ class StickerPackRepository(
             )
         }
 
-    fun buildAddToWhatsAppIntent(pack: StickerPackEntity): Intent {
-        val authority = "${BuildConfig.APPLICATION_ID}.stickercontentprovider"
-        return Intent("com.whatsapp.intent.action.ENABLE_STICKER_PACK").apply {
-            putExtra("sticker_pack_id", pack.id)
-            putExtra("sticker_pack_authority", authority)
-            putExtra("sticker_pack_name", pack.name)
+    suspend fun preparePackForWhatsAppExport(packId: String): StickerPackEntity =
+        withContext(Dispatchers.IO) {
+            val pack = dao.getPackById(packId)
+                ?: throw IllegalStateException("Pacote não encontrado.")
+            val items = dao.getStickersInPackOnce(packId)
+            if (!StickerValidation.canExportPackToWhatsApp(items.size)) {
+                throw IllegalStateException(
+                    "O pacote precisa ter entre ${StickerValidation.MIN_PACK_STICKERS} e ${StickerValidation.MAX_PACK_STICKERS} figurinhas para o WhatsApp."
+                )
+            }
+            val maxBytes = if (pack.isAnimated) {
+                StickerValidation.MAX_ANIMATED_BYTES
+            } else {
+                StickerValidation.MAX_STATIC_BYTES
+            }
+            items.forEachIndexed { index, item ->
+                val file = stickerFile(packId, item.fileName)
+                if (!file.exists() || file.length() == 0L) {
+                    throw IllegalStateException("A figurinha ${index + 1} do pacote está ausente ou corrompida.")
+                }
+                if (file.length() > maxBytes) {
+                    val sizeKb = (file.length() + 1023L) / 1024L
+                    val limitKb = maxBytes / 1024L
+                    throw IllegalStateException(
+                        "A figurinha ${index + 1} tem ${sizeKb} KB e excede o limite de ${limitKb} KB do WhatsApp."
+                    )
+                }
+            }
+            val fallbackSticker = items.firstOrNull()?.let { stickerFile(pack.id, it.fileName) }
+            ensureTrayIconReady(trayIconFile(pack.id, pack.trayIconFile), fallbackSticker)
+            pack
+        }
+
+    fun buildAddToWhatsAppIntent(pack: StickerPackEntity, targetPackage: String? = null): Intent =
+        WhatsAppStickerIntegration.buildAddPackIntent(
+            packId = pack.id,
+            packName = pack.name,
+            targetPackage = targetPackage
+        )
+
+    private fun ensureTrayIconReady(trayFile: File, fallbackStickerFile: File?) {
+        if (trayFile.exists() && trayFile.length() in 1L..StickerValidation.MAX_TRAY_ICON_BYTES) {
+            return
+        }
+        if (fallbackStickerFile != null && fallbackStickerFile.exists()) {
+            generateTrayIconFromWebp(fallbackStickerFile, trayFile)
+        } else {
+            createPlaceholderTrayIcon(trayFile)
         }
     }
 
     private fun generateTrayIconFromWebp(webpFile: File, outputPng: File) {
         val decoded = BitmapFactory.decodeFile(webpFile.absolutePath)
+            ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                runCatching {
+                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(webpFile)) { decoder, _, _ ->
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
+                }.getOrNull()
+            } else {
+                null
+            }
         if (decoded == null) {
             createPlaceholderTrayIcon(outputPng)
             return
@@ -183,6 +235,9 @@ class StickerPackRepository(
             if (scaled !== decoded) scaled.recycle()
         } finally {
             decoded.recycle()
+        }
+        if (!outputPng.exists() || outputPng.length() == 0L || outputPng.length() > StickerValidation.MAX_TRAY_ICON_BYTES) {
+            createPlaceholderTrayIcon(outputPng)
         }
     }
 

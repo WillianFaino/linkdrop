@@ -1,5 +1,6 @@
 package com.linkdrop.app.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -49,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,9 +70,15 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.data.db.StickerItemEntity
 import com.linkdrop.app.data.db.StickerPackEntity
 import com.linkdrop.app.data.prefs.UserSettings
+import com.linkdrop.app.stickers.InstalledWhatsAppTarget
 import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.stickers.StickerValidation
+import com.linkdrop.app.stickers.WhatsAppAddOutcome
+import com.linkdrop.app.stickers.WhatsAppExportRoute
+import com.linkdrop.app.stickers.WhatsAppStickerIntegration
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun StickersScreen(
@@ -88,6 +96,11 @@ fun StickersScreen(
     var selectedSticker by remember { mutableStateOf<StickerItemEntity?>(null) }
     var pendingDeletePack by remember { mutableStateOf<StickerPackEntity?>(null) }
     var showMoveDialogFor by remember { mutableStateOf<StickerItemEntity?>(null) }
+    var exportingPackId by remember { mutableStateOf<String?>(null) }
+    var whitelistRefreshTick by remember { mutableStateOf(0) }
+    var whitelistedPackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var pendingWhatsAppChoice by remember { mutableStateOf<Pair<StickerPackEntity, List<InstalledWhatsAppTarget>>?>(null) }
+    var whatsAppErrorMessage by remember { mutableStateOf<String?>(null) }
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -99,6 +112,85 @@ fun StickersScreen(
         }
     }
 
+    val addToWhatsAppLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        when (val outcome = WhatsAppStickerIntegration.parseActivityResult(result.resultCode, result.data)) {
+            WhatsAppAddOutcome.Added -> {
+                Toast.makeText(context, "Pacote adicionado ao WhatsApp!", Toast.LENGTH_SHORT).show()
+                whitelistRefreshTick++
+            }
+            WhatsAppAddOutcome.AlreadyAdded -> {
+                Toast.makeText(context, "Este pacote já está no WhatsApp.", Toast.LENGTH_SHORT).show()
+                whitelistRefreshTick++
+            }
+            is WhatsAppAddOutcome.ValidationError -> {
+                whatsAppErrorMessage = "O WhatsApp recusou o pacote:\n\n${outcome.reason}"
+            }
+            WhatsAppAddOutcome.Cancelled -> {
+                Toast.makeText(context, "Envio cancelado.", Toast.LENGTH_SHORT).show()
+            }
+            WhatsAppAddOutcome.NotAdded -> {
+                Toast.makeText(context, "Pacote não adicionado ao WhatsApp.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(packs, whitelistRefreshTick) {
+        whitelistedPackIds = withContext(Dispatchers.IO) {
+            packs.filter { pack ->
+                WhatsAppStickerIntegration.isPackAddedInAnyWhatsApp(context, pack.id)
+            }.map { it.id }.toSet()
+        }
+    }
+
+    fun launchPackToWhatsAppPackage(pack: StickerPackEntity, targetPackage: String?) {
+        val intent = app.stickerPackRepository.buildAddToWhatsAppIntent(pack, targetPackage)
+        val launchIntent = if (targetPackage == null) {
+            Intent.createChooser(intent, "Adicionar ao WhatsApp")
+        } else {
+            intent
+        }
+        runCatching {
+            addToWhatsAppLauncher.launch(launchIntent)
+        }.onFailure {
+            whatsAppErrorMessage = "Não foi possível abrir o WhatsApp neste aparelho."
+        }
+    }
+
+    fun requestAddPackToWhatsApp(pack: StickerPackEntity) {
+        if (exportingPackId != null) return
+        exportingPackId = pack.id
+        scope.launch {
+            try {
+                val preparedPack = app.stickerPackRepository.preparePackForWhatsAppExport(pack.id)
+                val (targets, hasGeneric) = withContext(Dispatchers.IO) {
+                    WhatsAppStickerIntegration.detectInstalledTargets(context, preparedPack.id) to
+                        WhatsAppStickerIntegration.hasGenericStickerHandler(context)
+                }
+                when (val route = WhatsAppStickerIntegration.resolveExportRoute(targets, hasGeneric)) {
+                    WhatsAppExportRoute.NotInstalled -> {
+                        whatsAppErrorMessage =
+                            "WhatsApp não encontrado neste aparelho. Instale o WhatsApp ou WhatsApp Business para adicionar pacotes de figurinhas."
+                    }
+                    is WhatsAppExportRoute.DirectPackage -> {
+                        launchPackToWhatsAppPackage(preparedPack, route.packageName)
+                    }
+                    is WhatsAppExportRoute.ChooseTarget -> {
+                        pendingWhatsAppChoice = preparedPack to route.targets
+                    }
+                    WhatsAppExportRoute.SystemChooserFallback -> {
+                        launchPackToWhatsAppPackage(preparedPack, null)
+                    }
+                }
+            } catch (err: Throwable) {
+                whatsAppErrorMessage = err.message ?: "Não foi possível preparar o pacote para o WhatsApp."
+            } finally {
+                exportingPackId = null
+            }
+        }
+    }
+
     val activePack = remember(packs, activePackId) { packs.firstOrNull { it.id == activePackId } }
 
     if (activePack != null) {
@@ -106,6 +198,8 @@ fun StickersScreen(
             allStickers.filter { it.packId == activePack.id }
         }
         val canExport = StickerValidation.canExportPackToWhatsApp(packStickers.size)
+        val isAdded = activePack.id in whitelistedPackIds
+        val isExportingThis = exportingPackId == activePack.id
 
         Column(
             modifier = Modifier
@@ -132,34 +226,34 @@ fun StickersScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = { requestAddPackToWhatsApp(activePack) },
+                    enabled = canExport && exportingPackId == null,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        when {
+                            isExportingThis -> "Preparando pacote..."
+                            isAdded -> "Atualizar no WhatsApp"
+                            else -> "Adicionar ao WhatsApp"
+                        }
+                    )
+                }
+
                 OutlinedButton(
                     onClick = {
                         mediaPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Adicionar mídia")
-                }
-
-                Button(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(app.stickerPackRepository.buildAddToWhatsAppIntent(activePack))
-                        }.onFailure {
-                            Toast.makeText(context, "WhatsApp não encontrado ou pacote inválido", Toast.LENGTH_LONG).show()
-                        }
-                    },
-                    enabled = canExport,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("WhatsApp")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Adicionar mídia ao pacote")
                 }
             }
 
@@ -168,6 +262,13 @@ fun StickersScreen(
                     text = "O WhatsApp exige pelo menos 3 figurinhas neste pacote para adicionar.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            } else if (isAdded) {
+                Text(
+                    text = "Pacote já adicionado ao WhatsApp. Toque em 'Atualizar no WhatsApp' se tiver editado as figurinhas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
                 )
             }
@@ -271,54 +372,75 @@ fun StickersScreen(
                     items(packs, key = { it.id }) { pack ->
                         val count = allStickers.count { it.packId == pack.id }
                         val trayFile = app.stickerPackRepository.trayIconFile(pack.id, pack.trayIconFile)
+                        val canExportPack = StickerValidation.canExportPackToWhatsApp(count)
+                        val isPackAdded = pack.id in whitelistedPackIds
                         Card(
                             modifier = Modifier.fillMaxWidth().clickable { activePackId = pack.id },
                             shape = RoundedCornerShape(14.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                AsyncImage(
-                                    model = trayFile,
-                                    contentDescription = pack.name,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(pack.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = "$count/30 · ${if (pack.isAnimated) "Animado" else "Estático"} · ${pack.publisher}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AsyncImage(
+                                        model = trayFile,
+                                        contentDescription = pack.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                                     )
-                                }
-                                if (StickerValidation.canExportPackToWhatsApp(count)) {
-                                    Button(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(app.stickerPackRepository.buildAddToWhatsAppIntent(pack))
-                                            }.onFailure {
-                                                Toast.makeText(context, "WhatsApp não encontrado", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text("WhatsApp")
-                                    }
-                                } else {
-                                    Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(pack.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            text = "${count}/3 mín",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            text = "$count/30 · ${if (pack.isAnimated) "Animado" else "Estático"} · ${pack.publisher}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!canExportPack) {
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                            Text(
+                                                text = "$count/3 mín",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    } else if (isPackAdded) {
+                                        Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                            Text(
+                                                text = "No WhatsApp",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (canExportPack) {
+                                    Button(
+                                        onClick = { requestAddPackToWhatsApp(pack) },
+                                        enabled = exportingPackId == null,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            when {
+                                                exportingPackId == pack.id -> "Preparando pacote..."
+                                                isPackAdded -> "Atualizar no WhatsApp"
+                                                else -> "Adicionar ao WhatsApp"
+                                            }
                                         )
                                     }
                                 }
@@ -447,6 +569,54 @@ fun StickersScreen(
                 }) { Text("Excluir") }
             },
             dismissButton = { TextButton(onClick = { pendingDeletePack = null }) { Text("Cancelar") } }
+        )
+    }
+
+    pendingWhatsAppChoice?.let { (pack, targets) ->
+        AlertDialog(
+            onDismissRequest = { pendingWhatsAppChoice = null },
+            title = { Text("Escolher WhatsApp") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Selecione em qual aplicativo deseja adicionar o pacote \"${pack.name}\":",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    targets.forEach { target ->
+                        Button(
+                            onClick = {
+                                pendingWhatsAppChoice = null
+                                launchPackToWhatsAppPackage(pack, target.variant.packageName)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "${target.variant.displayName}${if (target.isPackAdded) " (já adicionado)" else ""}"
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingWhatsAppChoice = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    whatsAppErrorMessage?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { whatsAppErrorMessage = null },
+            title = { Text("Não foi possível adicionar ao WhatsApp") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { whatsAppErrorMessage = null }) {
+                    Text("Entendi")
+                }
+            }
         )
     }
 }
