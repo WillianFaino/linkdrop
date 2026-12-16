@@ -78,6 +78,8 @@ import com.linkdrop.app.domain.GalleryTypeFilter
 import com.linkdrop.app.domain.model.DownloadStatus
 import com.linkdrop.app.domain.model.MediaItemType
 import com.linkdrop.app.domain.model.SocialPlatform
+import com.linkdrop.app.ui.components.EmbeddedAudioPlayer
+import com.linkdrop.app.ui.components.EmbeddedVideoPlayer
 import com.linkdrop.app.ui.theme.platformBrandColor
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -143,23 +145,17 @@ fun GalleryScreen(app: LinkDropApplication) {
             .padding(horizontal = 16.dp)
             .padding(top = 16.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = "Galeria",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${availableItems.size} itens disponíveis no aparelho",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Column {
+            Text(
+                text = "Galeria",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "${availableItems.size} itens disponíveis no aparelho",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         Spacer(modifier = Modifier.height(10.dp))
@@ -196,7 +192,7 @@ fun GalleryScreen(app: LinkDropApplication) {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Os vídeos, GIFs, imagens e áudios baixados aparecerão aqui com visualização e compartilhamento rápido.",
+                        text = "Os vídeos, GIFs, imagens e áudios baixados aparecerão aqui com player embutido e compartilhamento rápido.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -404,137 +400,161 @@ private fun GalleryPreviewDialog(
     onOpen: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val context = LocalContext.current
+    var isFullscreen by remember(item.uriString) { mutableStateOf(false) }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        if (isFullscreen && item.mediaType == MediaItemType.VIDEO) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                EmbeddedVideoPlayer(
+                    uriString = item.uriString,
+                    isFullscreen = true,
+                    onToggleFullscreen = { isFullscreen = false },
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(12.dp)
+                        .size(36.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.platform.displayName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
+                    IconButton(onClick = onDismiss, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Fechar",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Fechar")
                     }
                 }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                    contentAlignment = Alignment.Center
+            }
+        } else {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.platform.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "Fechar")
+                        }
+                    }
+
                     when (item.mediaType) {
-                        MediaItemType.IMAGE,
-                        MediaItemType.GIF -> {
-                            AsyncImage(
-                                model = Uri.parse(item.uriString),
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier.fillMaxSize()
+                        MediaItemType.VIDEO -> {
+                            EmbeddedVideoPlayer(
+                                uriString = item.uriString,
+                                isFullscreen = false,
+                                onToggleFullscreen = { isFullscreen = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(300.dp)
+                                    .clip(RoundedCornerShape(14.dp))
                             )
                         }
 
-                        MediaItemType.VIDEO -> {
-                            val thumb by produceState<Bitmap?>(initialValue = null, item.uriString) {
-                                value = MediaGalleryHelper.loadVideoThumbnail(context, item.uriString)
+                        MediaItemType.AUDIO -> {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                EmbeddedAudioPlayer(
+                                    uriString = item.uriString,
+                                    title = item.title
+                                )
                             }
-                            if (thumb != null) {
-                                Image(
-                                    bitmap = thumb!!.asImageBitmap(),
+                        }
+
+                        MediaItemType.IMAGE,
+                        MediaItemType.GIF -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(300.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = Uri.parse(item.uriString),
                                     contentDescription = item.title,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                            IconButton(
-                                onClick = onOpen,
-                                modifier = Modifier.size(64.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.PlayCircle,
-                                    contentDescription = "Reproduzir",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(56.dp)
-                                )
-                            }
-                        }
-
-                        MediaItemType.AUDIO -> {
-                            Icon(
-                                Icons.Default.MusicNote,
-                                contentDescription = "Áudio",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(72.dp)
-                            )
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onShare,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Compartilhar")
+                        Button(
+                            onClick = onShare,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Compartilhar")
+                        }
+                        OutlinedButton(
+                            onClick = onOpen,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Abrir")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onOpen,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Abrir")
-                    }
-                }
 
-                TextButton(
-                    onClick = onDelete,
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    Icon(
-                        Icons.Default.Delete,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Excluir do aparelho", color = MaterialTheme.colorScheme.error)
+                    TextButton(
+                        onClick = onDelete,
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Excluir do aparelho", color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
