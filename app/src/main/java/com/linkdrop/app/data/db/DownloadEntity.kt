@@ -21,6 +21,7 @@ data class DownloadEntity(
     val primaryMimeType: String = "",
     val errorMessage: String? = null,
     val workId: String? = null,
+    val priority: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, StickerPackEntity::class, StickerItemEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class LinkDropDatabase : RoomDatabase() {
@@ -53,9 +53,13 @@ abstract class LinkDropDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
-                db.execSQL(
-                    "CREATE INDEX IF NOT EXISTS `index_sticker_items_packId` ON `sticker_items` (`packId`)"
-                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sticker_items_packId` ON `sticker_items` (`packId`)")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `priority` INTEGER NOT NULL DEFAULT 0")
             }
         }
 
@@ -65,7 +69,7 @@ abstract class LinkDropDatabase : RoomDatabase() {
                     context.applicationContext,
                     LinkDropDatabase::class.java,
                     "linkdrop.db"
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
         }
     }

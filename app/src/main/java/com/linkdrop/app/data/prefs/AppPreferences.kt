@@ -10,6 +10,7 @@ import com.linkdrop.app.domain.model.AudioFormat
 import com.linkdrop.app.domain.model.DownloadOptions
 import com.linkdrop.app.domain.model.GifPreset
 import com.linkdrop.app.domain.model.MediaMode
+import com.linkdrop.app.domain.model.QuickShareAction
 import com.linkdrop.app.domain.model.VideoQuality
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -18,7 +19,9 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore by preferencesDataStore(name = "linkdrop_settings")
 
 data class UserSettings(
-    val instantDownloadEnabled: Boolean = false,
+    val quickShareAction: QuickShareAction = QuickShareAction.ASK_BOTTOM_SHEET,
+    val wifiOnlyQueue: Boolean = false,
+    val isQueuePaused: Boolean = false,
     val autoOpenClipboardSheet: Boolean = false,
     val useDynamicColor: Boolean = false,
     val defaultMode: MediaMode = MediaMode.AUTO,
@@ -30,6 +33,9 @@ data class UserSettings(
     val autoUpdateYtDlp: Boolean = true,
     val githubReleasesRepo: String = "WillianFaino/linkdrop"
 ) {
+    val instantDownloadEnabled: Boolean
+        get() = quickShareAction == QuickShareAction.DOWNLOAD_NOW
+
     fun toDefaultOptions(): DownloadOptions = DownloadOptions(
         mode = defaultMode,
         videoQuality = defaultVideoQuality,
@@ -43,6 +49,9 @@ class AppPreferences(private val context: Context) {
 
     private object Keys {
         val INSTANT_DOWNLOAD = booleanPreferencesKey("instant_download")
+        val QUICK_SHARE_ACTION = stringPreferencesKey("quick_share_action")
+        val WIFI_ONLY_QUEUE = booleanPreferencesKey("wifi_only_queue")
+        val QUEUE_PAUSED = booleanPreferencesKey("queue_paused")
         val AUTO_OPEN_CLIPBOARD_SHEET = booleanPreferencesKey("auto_open_clipboard_sheet")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val DEFAULT_MODE = stringPreferencesKey("default_mode")
@@ -56,8 +65,14 @@ class AppPreferences(private val context: Context) {
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        val action = prefs[Keys.QUICK_SHARE_ACTION]
+            ?.let { runCatching { QuickShareAction.valueOf(it) }.getOrNull() }
+            ?: if (prefs[Keys.INSTANT_DOWNLOAD] == true) QuickShareAction.DOWNLOAD_NOW else QuickShareAction.ASK_BOTTOM_SHEET
+
         UserSettings(
-            instantDownloadEnabled = prefs[Keys.INSTANT_DOWNLOAD] ?: false,
+            quickShareAction = action,
+            wifiOnlyQueue = prefs[Keys.WIFI_ONLY_QUEUE] ?: false,
+            isQueuePaused = prefs[Keys.QUEUE_PAUSED] ?: false,
             autoOpenClipboardSheet = prefs[Keys.AUTO_OPEN_CLIPBOARD_SHEET] ?: false,
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             defaultMode = prefs[Keys.DEFAULT_MODE]?.let { runCatching { MediaMode.valueOf(it) }.getOrNull() } ?: MediaMode.AUTO,
@@ -73,8 +88,19 @@ class AppPreferences(private val context: Context) {
 
     suspend fun currentSettings(): UserSettings = settingsFlow.first()
 
-    suspend fun setInstantDownload(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.INSTANT_DOWNLOAD] = enabled }
+    suspend fun setQuickShareAction(action: QuickShareAction) {
+        context.dataStore.edit {
+            it[Keys.QUICK_SHARE_ACTION] = action.name
+            it[Keys.INSTANT_DOWNLOAD] = (action == QuickShareAction.DOWNLOAD_NOW)
+        }
+    }
+
+    suspend fun setWifiOnlyQueue(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WIFI_ONLY_QUEUE] = enabled }
+    }
+
+    suspend fun setQueuePaused(paused: Boolean) {
+        context.dataStore.edit { it[Keys.QUEUE_PAUSED] = paused }
     }
 
     suspend fun setAutoOpenClipboardSheet(enabled: Boolean) {

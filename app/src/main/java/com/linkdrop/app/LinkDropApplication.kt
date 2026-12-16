@@ -63,7 +63,7 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         ytDlpEngine = YtDlpEngine(this)
         nativeImageExtractor = NativeImageExtractor { url -> cookieStore.cookieHeaderForUrl(url) }
         hybridEngine = HybridDownloadEngine(ytDlpEngine, nativeImageExtractor)
-        queueManager = DownloadQueueManager(this, database.downloadDao(), hybridEngine)
+        queueManager = DownloadQueueManager(this, database.downloadDao(), preferences, hybridEngine)
         releaseChecker = GithubReleaseChecker()
         stickerPackRepository = StickerPackRepository(this, database.stickerDao(), mediaStoreSaver)
         stickerConverter = StickerConverter(this, ytDlpEngine, BackgroundRemover())

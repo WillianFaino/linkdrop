@@ -136,6 +136,7 @@ class DownloadWorker(
         } finally {
             progressScope.cancel()
             stagingDir.deleteRecursively()
+            app.queueManager.onWorkerFinished()
         }
     }
 
