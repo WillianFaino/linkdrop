@@ -4,6 +4,10 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import com.linkdrop.app.data.cookies.CookieStore
 import com.linkdrop.app.data.db.LinkDropDatabase
 import com.linkdrop.app.data.prefs.AppPreferences
@@ -18,7 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class LinkDropApplication : Application() {
+class LinkDropApplication : Application(), ImageLoaderFactory {
 
     lateinit var database: LinkDropDatabase
         private set
@@ -63,6 +67,19 @@ class LinkDropApplication : Application() {
                 }
             }
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .components {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
+            }
+            .crossfade(true)
+            .build()
     }
 
     private fun createNotificationChannel() {
