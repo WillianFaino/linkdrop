@@ -65,14 +65,25 @@ class ShareReceiverActivity : ComponentActivity() {
                     QuickDownloadSheet(
                         urls = urls,
                         initialOptions = initial,
+                        previewFetcher = app.linkPreviewFetcher,
                         onDismiss = { finish() },
-                        onConfirm = { chosen ->
-                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
+                        onConfirm = { chosen, previews ->
+                            app.queueManager.enqueueUrls(
+                                urls = urls,
+                                options = chosen,
+                                startImmediately = true,
+                                previewsByUrl = previews
+                            )
                             Toast.makeText(this@ShareReceiverActivity, "Download iniciado", Toast.LENGTH_SHORT).show()
                             finish()
                         },
-                        onQueueOnly = { chosen ->
-                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                        onQueueOnly = { chosen, previews ->
+                            app.queueManager.enqueueUrls(
+                                urls = urls,
+                                options = chosen,
+                                startImmediately = false,
+                                previewsByUrl = previews
+                            )
                             Toast.makeText(this@ShareReceiverActivity, "Adicionado à fila", Toast.LENGTH_SHORT).show()
                             finish()
                         }

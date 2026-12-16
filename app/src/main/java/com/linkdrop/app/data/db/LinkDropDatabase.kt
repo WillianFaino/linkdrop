@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [DownloadEntity::class, StickerPackEntity::class, StickerItemEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class LinkDropDatabase : RoomDatabase() {
@@ -63,13 +63,19 @@ abstract class LinkDropDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `thumbnailUrl` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): LinkDropDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     LinkDropDatabase::class.java,
                     "linkdrop.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build().also { instance = it }
             }
         }
     }

@@ -35,6 +35,14 @@ interface DownloadDao {
     @Query("UPDATE downloads SET priority = :priority, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updatePriority(id: String, priority: Int, updatedAt: Long = System.currentTimeMillis())
 
+    @Query("UPDATE downloads SET title = CASE WHEN :title != '' THEN :title ELSE title END, thumbnailUrl = COALESCE(:thumbnailUrl, thumbnailUrl), updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateMetadata(
+        id: String,
+        title: String,
+        thumbnailUrl: String?,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
     @Query("UPDATE downloads SET status = 'WAITING', statusDetail = 'Aguardando na fila...', errorMessage = NULL, updatedAt = :updatedAt WHERE status = 'PAUSED'")
     suspend fun markPausedAsWaiting(updatedAt: Long = System.currentTimeMillis())
 

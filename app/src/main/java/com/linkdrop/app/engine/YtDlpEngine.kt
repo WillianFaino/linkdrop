@@ -3,6 +3,7 @@ package com.linkdrop.app.engine
 import android.content.Context
 import android.util.Log
 import com.linkdrop.app.domain.model.DownloadOptions
+import com.linkdrop.app.domain.model.MediaItemType
 import com.linkdrop.app.domain.model.MediaMetadata
 import com.yausername.aria2c.Aria2c
 import com.yausername.ffmpeg.FFmpeg
@@ -49,11 +50,30 @@ class YtDlpEngine(private val context: Context) {
                     request.addOption("--cookies", it.absolutePath)
                 }
                 val info = YoutubeDL.getInstance().getInfo(request)
+                val candidates = info.formats.orEmpty().map { f ->
+                    PreviewFormatCandidate(
+                        url = f.url,
+                        ext = f.ext,
+                        vcodec = f.vcodec,
+                        acodec = f.acodec,
+                        height = f.height,
+                        httpHeaders = f.httpHeaders.orEmpty()
+                    )
+                }
+                val selectedStream = LinkPreviewParser.selectPreviewFormat(
+                    formats = candidates,
+                    fallbackUrl = info.url,
+                    fallbackHeaders = info.httpHeaders.orEmpty()
+                )
+                val durationSec = info.duration.takeIf { it > 0 }?.toLong()
                 MediaMetadata(
                     title = info.title?.takeIf { it.isNotBlank() } ?: "Mídia",
-                    uploader = info.uploader,
-                    thumbnailUrl = info.thumbnail,
-                    durationSeconds = info.duration.takeIf { it > 0 }?.toLong()
+                    uploader = info.uploader?.takeIf { it.isNotBlank() },
+                    thumbnailUrl = LinkPreviewParser.normalizeUrl(info.thumbnail),
+                    durationSeconds = durationSec,
+                    previewStreamUrl = selectedStream?.first,
+                    previewHttpHeaders = selectedStream?.second ?: emptyMap(),
+                    mediaType = if (selectedStream != null || durationSec != null) MediaItemType.VIDEO else null
                 )
             }.getOrNull()
         }

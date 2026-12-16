@@ -15,7 +15,9 @@ import com.linkdrop.app.domain.QueueSnapshotItem
 import com.linkdrop.app.domain.UrlParser
 import com.linkdrop.app.domain.model.DownloadOptions
 import com.linkdrop.app.domain.model.DownloadStatus
+import com.linkdrop.app.domain.model.MediaMetadata
 import com.linkdrop.app.engine.HybridDownloadEngine
+import com.linkdrop.app.engine.LinkPreviewFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +32,8 @@ class DownloadQueueManager(
     context: Context,
     private val dao: DownloadDao,
     private val preferences: AppPreferences,
-    private val hybridEngine: HybridDownloadEngine
+    private val hybridEngine: HybridDownloadEngine,
+    private val linkPreviewFetcher: LinkPreviewFetcher
 ) {
     private val workManager = WorkManager.getInstance(context.applicationContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -40,7 +43,8 @@ class DownloadQueueManager(
     fun enqueueUrls(
         urls: List<String>,
         options: DownloadOptions,
-        startImmediately: Boolean = true
+        startImmediately: Boolean = true,
+        previewsByUrl: Map<String, MediaMetadata> = emptyMap()
     ): List<String> {
         val ids = mutableListOf<String>()
         val distinctUrls = urls.distinct()
@@ -51,19 +55,31 @@ class DownloadQueueManager(
             distinctUrls.forEachIndexed { idx, url ->
                 val id = ids[idx]
                 val platform = UrlParser.detectPlatform(url)
+                val meta = previewsByUrl[url] ?: linkPreviewFetcher.getCached(url)
+                val initialTitle = meta?.title?.takeIf { it.isNotBlank() }
+                    ?: "${platform.displayName} · ${url.substringAfter("://").take(42)}"
                 val entity = DownloadEntity(
                     id = id,
                     url = url,
                     platform = platform.name,
-                    title = "${platform.displayName} · ${url.substringAfter("://").take(42)}",
+                    title = initialTitle,
                     mode = options.mode.name,
                     optionsJson = json.encodeToString(options),
                     status = DownloadStatus.WAITING.name,
                     progress = 0f,
                     statusDetail = "Aguardando na fila...",
+                    thumbnailUrl = meta?.thumbnailUrl,
                     workId = id
                 )
                 dao.upsert(entity)
+                if (meta == null || meta.thumbnailUrl.isNullOrBlank()) {
+                    scope.launch {
+                        val fetched = runCatching { linkPreviewFetcher.fetchFastPreview(url) }.getOrNull()
+                        if (fetched != null) {
+                            dao.updateMetadata(id, fetched.title, fetched.thumbnailUrl)
+                        }
+                    }
+                }
             }
 
             if (startImmediately) {

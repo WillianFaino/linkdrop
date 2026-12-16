@@ -38,16 +38,27 @@ class ClipboardQuickActivity : ComponentActivity() {
                     QuickDownloadSheet(
                         urls = urls,
                         initialOptions = settings.toDefaultOptions(),
+                        previewFetcher = app.linkPreviewFetcher,
                         onDismiss = { finish() },
-                        onConfirm = { chosen ->
+                        onConfirm = { chosen, previews ->
                             urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
+                            app.queueManager.enqueueUrls(
+                                urls = urls,
+                                options = chosen,
+                                startImmediately = true,
+                                previewsByUrl = previews
+                            )
                             Toast.makeText(this@ClipboardQuickActivity, "Download iniciado", Toast.LENGTH_SHORT).show()
                             finish()
                         },
-                        onQueueOnly = { chosen ->
+                        onQueueOnly = { chosen, previews ->
                             urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                            app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                            app.queueManager.enqueueUrls(
+                                urls = urls,
+                                options = chosen,
+                                startImmediately = false,
+                                previewsByUrl = previews
+                            )
                             Toast.makeText(this@ClipboardQuickActivity, "Adicionado à fila", Toast.LENGTH_SHORT).show()
                             finish()
                         }

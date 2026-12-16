@@ -3,6 +3,7 @@ package com.linkdrop.app.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +23,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.linkdrop.app.LinkDropApplication
@@ -62,6 +64,7 @@ import com.linkdrop.app.domain.HistoryFilter
 import com.linkdrop.app.domain.HistoryStatusFilter
 import com.linkdrop.app.domain.model.DownloadStatus
 import com.linkdrop.app.domain.model.SocialPlatform
+import com.linkdrop.app.ui.components.DownloadThumbnail
 import com.linkdrop.app.ui.theme.platformBrandColor
 import kotlinx.serialization.json.Json
 import java.text.SimpleDateFormat
@@ -227,6 +230,9 @@ fun HistoryScreen(app: LinkDropApplication) {
                         onOpen = { uriStr ->
                             MediaGalleryHelper.openMedia(context, uriStr, entity.primaryMimeType)
                         },
+                        onOpenLink = {
+                            MediaGalleryHelper.openUrl(context, entity.url)
+                        },
                         onDelete = { app.queueManager.delete(entity.id) }
                     )
                 }
@@ -243,6 +249,7 @@ private fun HistoryItemCard(
     onCopyLink: () -> Unit,
     onRedownload: () -> Unit,
     onOpen: (String) -> Unit,
+    onOpenLink: () -> Unit,
     onDelete: () -> Unit
 ) {
     val dateLabel = remember(entity.createdAt) {
@@ -252,6 +259,7 @@ private fun HistoryItemCard(
         runCatching { Json.decodeFromString<List<String>>(entity.savedUrisJson) }.getOrDefault(emptyList())
     }
     val brandColor = remember(platform) { platformBrandColor(platform) }
+    val isFailedOrCancelled = status == DownloadStatus.FAILED || status == DownloadStatus.CANCELLED
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -259,7 +267,7 @@ private fun HistoryItemCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -296,25 +304,77 @@ private fun HistoryItemCard(
                 }
             }
 
-            Text(
-                text = entity.title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DownloadThumbnail(
+                    thumbnailUrl = entity.thumbnailUrl,
+                    savedUris = savedUris,
+                    primaryMimeType = entity.primaryMimeType,
+                    modeName = entity.mode,
+                    platform = platform,
+                    modifier = Modifier.size(56.dp)
+                )
 
-            Text(
-                text = entity.url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        text = entity.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = entity.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isFailedOrCancelled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        textDecoration = if (isFailedOrCancelled) {
+                            TextDecoration.Underline
+                        } else {
+                            TextDecoration.None
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable(onClick = onOpenLink)
+                    )
+
+                    if (status == DownloadStatus.FAILED && !entity.errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = entity.errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isFailedOrCancelled) {
+                    TextButton(onClick = onOpenLink) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Abrir link")
+                    }
+                }
                 IconButton(onClick = onCopyLink) {
                     Icon(Icons.Default.ContentCopy, contentDescription = "Copiar link")
                 }
@@ -323,7 +383,7 @@ private fun HistoryItemCard(
                 }
                 if (status == DownloadStatus.COMPLETED && savedUris.isNotEmpty()) {
                     IconButton(onClick = { onOpen(savedUris.first()) }) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = "Abrir")
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Abrir")
                     }
                 }
                 IconButton(onClick = onDelete) {

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BubbleChart
 import androidx.compose.material.icons.filled.CheckCircle
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -78,6 +78,7 @@ import com.linkdrop.app.LinkDropApplication
 import com.linkdrop.app.R
 import com.linkdrop.app.data.db.DownloadEntity
 import com.linkdrop.app.data.prefs.UserSettings
+import com.linkdrop.app.data.storage.MediaGalleryHelper
 import com.linkdrop.app.domain.ClipboardLinkTracker
 import com.linkdrop.app.domain.QueueScheduler
 import com.linkdrop.app.domain.QueueSnapshotItem
@@ -85,6 +86,7 @@ import com.linkdrop.app.domain.UrlParser
 import com.linkdrop.app.domain.model.DownloadStatus
 import com.linkdrop.app.domain.model.SocialPlatform
 import com.linkdrop.app.overlay.FloatingBubbleService
+import com.linkdrop.app.ui.components.DownloadThumbnail
 import com.linkdrop.app.ui.components.QuickDownloadSheet
 import com.linkdrop.app.ui.theme.platformBrandColor
 import kotlinx.coroutines.launch
@@ -389,6 +391,7 @@ fun HomeScreen(app: LinkDropApplication) {
                         onCancel = { app.queueManager.cancel(item.id) },
                         onRetry = { app.queueManager.retry(item.id) },
                         onDelete = { app.queueManager.delete(item.id) },
+                        onOpenSourceUrl = { MediaGalleryHelper.openUrl(context, item.url) },
                         onOpen = { uriString, mimeType ->
                             runCatching {
                                 val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -408,16 +411,27 @@ fun HomeScreen(app: LinkDropApplication) {
         QuickDownloadSheet(
             urls = urls,
             initialOptions = settings.toDefaultOptions(),
+            previewFetcher = app.linkPreviewFetcher,
             onDismiss = { sheetUrls = null },
-            onConfirm = { chosen ->
+            onConfirm = { chosen, previews ->
                 urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                app.queueManager.enqueueUrls(urls, chosen, startImmediately = true)
+                app.queueManager.enqueueUrls(
+                    urls = urls,
+                    options = chosen,
+                    startImmediately = true,
+                    previewsByUrl = previews
+                )
                 rawInput = ""
                 sheetUrls = null
             },
-            onQueueOnly = { chosen ->
+            onQueueOnly = { chosen, previews ->
                 urls.firstOrNull()?.let { ClipboardLinkTracker.markHandled(it) }
-                app.queueManager.enqueueUrls(urls, chosen, startImmediately = false)
+                app.queueManager.enqueueUrls(
+                    urls = urls,
+                    options = chosen,
+                    startImmediately = false,
+                    previewsByUrl = previews
+                )
                 rawInput = ""
                 sheetUrls = null
                 Toast.makeText(context, "Adicionado à fila", Toast.LENGTH_SHORT).show()
@@ -477,6 +491,7 @@ private fun DownloadCard(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDelete: () -> Unit,
+    onOpenSourceUrl: () -> Unit,
     onOpen: (String, String) -> Unit
 ) {
     val status = remember(item.status) { runCatching { DownloadStatus.valueOf(item.status) }.getOrDefault(DownloadStatus.WAITING) }
@@ -512,30 +527,61 @@ private fun DownloadCard(
                 }
             }
 
-            Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-
-            if (status.isActive) {
-                LinearProgressIndicator(
-                    progress = { (item.progress / 100f).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                DownloadThumbnail(
+                    thumbnailUrl = item.thumbnailUrl,
+                    savedUris = savedUris,
+                    primaryMimeType = item.primaryMimeType,
+                    modeName = item.mode,
+                    platform = platform,
+                    modifier = Modifier.size(60.dp)
                 )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                    if (status.isActive) {
+                        LinearProgressIndicator(
+                            progress = { (item.progress / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+
+                    val subtitle = item.errorMessage?.takeIf { status == DownloadStatus.FAILED } ?: item.statusDetail.ifBlank { item.url }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            val subtitle = item.errorMessage?.takeIf { status == DownloadStatus.FAILED } ?: item.statusDetail.ifBlank { item.url }
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (status == DownloadStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (status == DownloadStatus.WAITING) {
                     TextButton(onClick = onPrioritize) {
                         Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Priorizar")
+                    }
+                }
+                if (status == DownloadStatus.FAILED || status == DownloadStatus.CANCELLED) {
+                    TextButton(onClick = onOpenSourceUrl) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Abrir link")
                     }
                 }
                 if (status.isActive) {
@@ -546,7 +592,9 @@ private fun DownloadCard(
                     IconButton(onClick = onRetry) { Icon(Icons.Default.Refresh, contentDescription = "Tentar novamente") }
                 }
                 if (status == DownloadStatus.COMPLETED && savedUris.isNotEmpty()) {
-                    IconButton(onClick = { onOpen(savedUris.first(), item.primaryMimeType) }) { Icon(Icons.Default.OpenInNew, contentDescription = "Abrir") }
+                    IconButton(onClick = { onOpen(savedUris.first(), item.primaryMimeType) }) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Abrir")
+                    }
                 }
                 IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "Remover") }
             }

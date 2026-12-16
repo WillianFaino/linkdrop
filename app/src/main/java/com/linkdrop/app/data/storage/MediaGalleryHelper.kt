@@ -71,6 +71,28 @@ object MediaGalleryHelper {
         }
     }
 
+    fun isSafeWebUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        return lower.startsWith("http://") || lower.startsWith("https://")
+    }
+
+    fun openUrl(context: Context, url: String): Boolean {
+        val trimmed = url.trim()
+        if (!isSafeWebUrl(trimmed)) {
+            Toast.makeText(context, "Link inválido para abrir no navegador", Toast.LENGTH_SHORT).show()
+            return false
+        }
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.onFailure {
+            Toast.makeText(context, "Não foi possível abrir o link", Toast.LENGTH_SHORT).show()
+        }.getOrDefault(false)
+    }
+
     suspend fun deleteMedia(context: Context, uriString: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val uri = Uri.parse(uriString)

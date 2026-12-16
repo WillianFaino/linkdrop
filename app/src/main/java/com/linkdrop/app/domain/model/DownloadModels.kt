@@ -99,5 +99,9 @@ data class MediaMetadata(
     val title: String,
     val uploader: String?,
     val thumbnailUrl: String?,
-    val durationSeconds: Long?
+    val durationSeconds: Long?,
+    val previewStreamUrl: String? = null,
+    val previewHttpHeaders: Map<String, String> = emptyMap(),
+    val mediaType: MediaItemType? = null,
+    val itemCount: Int = 1
 )

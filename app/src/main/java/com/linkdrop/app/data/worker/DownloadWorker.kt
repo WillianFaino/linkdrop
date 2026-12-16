@@ -55,6 +55,15 @@ class DownloadWorker(
                 detail = "Extraindo informações..."
             )
 
+            if (entity.thumbnailUrl.isNullOrBlank()) {
+                progressScope.launch {
+                    val fetched = runCatching { app.linkPreviewFetcher.fetchFastPreview(entity.url) }.getOrNull()
+                    if (fetched != null) {
+                        dao.updateMetadata(downloadId, fetched.title, fetched.thumbnailUrl)
+                    }
+                }
+            }
+
             val settings = app.preferences.currentSettings()
             var lastDbUpdate = 0L
 

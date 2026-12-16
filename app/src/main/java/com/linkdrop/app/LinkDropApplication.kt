@@ -16,6 +16,7 @@ import com.linkdrop.app.data.update.ApkUpdater
 import com.linkdrop.app.data.update.GithubReleaseChecker
 import com.linkdrop.app.data.worker.DownloadQueueManager
 import com.linkdrop.app.engine.HybridDownloadEngine
+import com.linkdrop.app.engine.LinkPreviewFetcher
 import com.linkdrop.app.engine.NativeImageExtractor
 import com.linkdrop.app.engine.YtDlpEngine
 import com.linkdrop.app.stickers.BackgroundRemover
@@ -42,6 +43,8 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var hybridEngine: HybridDownloadEngine
         private set
+    lateinit var linkPreviewFetcher: LinkPreviewFetcher
+        private set
     lateinit var queueManager: DownloadQueueManager
         private set
     lateinit var releaseChecker: GithubReleaseChecker
@@ -66,7 +69,12 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         ytDlpEngine = YtDlpEngine(this)
         nativeImageExtractor = NativeImageExtractor { url -> cookieStore.cookieHeaderForUrl(url) }
         hybridEngine = HybridDownloadEngine(ytDlpEngine, nativeImageExtractor)
-        queueManager = DownloadQueueManager(this, database.downloadDao(), preferences, hybridEngine)
+        linkPreviewFetcher = LinkPreviewFetcher(
+            cookieHeaderProvider = { url -> cookieStore.cookieHeaderForUrl(url) },
+            ytDlpEngine = ytDlpEngine,
+            cookieFileProvider = { cookieStore.cookieFile }
+        )
+        queueManager = DownloadQueueManager(this, database.downloadDao(), preferences, hybridEngine, linkPreviewFetcher)
         releaseChecker = GithubReleaseChecker()
         apkUpdater = ApkUpdater(this)
         stickerPackRepository = StickerPackRepository(this, database.stickerDao(), mediaStoreSaver)

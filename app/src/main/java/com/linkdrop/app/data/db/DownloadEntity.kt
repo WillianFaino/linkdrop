@@ -19,6 +19,7 @@ data class DownloadEntity(
     val statusDetail: String = "",
     val savedUrisJson: String = "[]",
     val primaryMimeType: String = "",
+    val thumbnailUrl: String? = null,
     val errorMessage: String? = null,
     val workId: String? = null,
     val priority: Int = 0,
