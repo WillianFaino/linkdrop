@@ -40,6 +40,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Scaffold
@@ -85,7 +86,10 @@ import com.linkdrop.app.stickers.StickerTextPosition
 import com.linkdrop.app.stickers.StickerValidation
 import com.linkdrop.app.ui.components.MediaPlayerUiUtils
 import com.linkdrop.app.ui.components.WhatsAppStickerPreviewPane
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -216,8 +220,16 @@ fun StickerEditorScreen(
 
     var generatedPreview by remember { mutableStateOf<GeneratedStickerPreview?>(null) }
     var isBusy by remember { mutableStateOf(false) }
+    var busyMessage by remember { mutableStateOf("Convertendo WebP 512×512...") }
+    var conversionJob by remember { mutableStateOf<Job?>(null) }
     var selectedPackId by remember(preselectedPackId) { mutableStateOf(preselectedPackId) }
     var showNewPackDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            conversionJob?.cancel()
+        }
+    }
 
     val compatiblePacks = remember(allPacks, config.isAnimated) {
         allPacks.filter { it.isAnimated == config.isAnimated }
@@ -234,14 +246,37 @@ fun StickerEditorScreen(
     )
 
     fun regeneratePreview(newConfig: StickerEditConfig) {
-        isBusy = true
-        scope.launch {
-            runCatching {
-                app.stickerConverter.generatePreview(sourceUri, resolvedSourceType, newConfig)
-            }.onSuccess { generatedPreview = it }
-                .onFailure { Toast.makeText(context, it.message ?: "Erro ao gerar figurinha", Toast.LENGTH_LONG).show() }
-            isBusy = false
+        conversionJob?.cancel()
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val selfJob = coroutineContext[Job]
+            isBusy = true
+            busyMessage = "Preparando conversão..."
+            try {
+                generatedPreview = app.stickerConverter.generatePreview(
+                    sourceUri = sourceUri,
+                    sourceType = resolvedSourceType,
+                    config = newConfig,
+                    onProgress = { msg ->
+                        scope.launch {
+                            if (conversionJob === selfJob) {
+                                busyMessage = msg
+                            }
+                        }
+                    }
+                )
+            } catch (_: CancellationException) {
+                // Conversão cancelada pelo usuário ou ao sair da tela.
+            } catch (t: Throwable) {
+                Toast.makeText(context, t.message ?: "Erro ao gerar figurinha", Toast.LENGTH_LONG).show()
+            } finally {
+                if (conversionJob === selfJob) {
+                    conversionJob = null
+                    isBusy = false
+                }
+            }
         }
+        conversionJob = job
+        job.start()
     }
 
     Scaffold(
@@ -552,11 +587,26 @@ fun StickerEditorScreen(
                     if (isBusy) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Convertendo WebP 512×512...")
+                        Text(busyMessage)
                     } else {
                         Icon(Icons.Default.Preview, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Gerar prévia no WhatsApp")
+                    }
+                }
+
+                if (isBusy) {
+                    OutlinedButton(
+                        onClick = {
+                            conversionJob?.cancel()
+                            conversionJob = null
+                            isBusy = false
+                            Toast.makeText(context, "Conversão cancelada", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Cancelar conversão")
                     }
                 }
             }

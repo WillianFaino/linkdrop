@@ -151,6 +151,29 @@ object StickerValidation {
         return candidates.distinct()
     }
 
+    fun chooseNextLadderIndex(
+        currentIndex: Int,
+        ladder: List<Pair<Int, Int>>,
+        outputBytes: Long,
+        maxBytes: Long = MAX_ANIMATED_BYTES
+    ): Int? {
+        if (outputBytes <= maxBytes) return null
+        if (currentIndex + 1 >= ladder.size) return null
+
+        val overshoot = outputBytes.toDouble() / maxBytes.coerceAtLeast(1L).toDouble()
+        val currentFps = ladder[currentIndex].first
+        val lowerFpsIdx = (currentIndex + 1 until ladder.size).firstOrNull { ladder[it].first < currentFps }
+
+        return when {
+            overshoot > 1.65 -> {
+                val jumpTwo = (currentIndex + 2).coerceAtMost(ladder.lastIndex)
+                maxOf(jumpTwo, lowerFpsIdx ?: jumpTwo).coerceAtMost(ladder.lastIndex)
+            }
+            overshoot > 1.25 -> lowerFpsIdx ?: (currentIndex + 1)
+            else -> currentIndex + 1
+        }
+    }
+
     fun buildFfmpegVideoFilter(
         config: StickerEditConfig,
         fps: Int,
@@ -186,12 +209,15 @@ object StickerValidation {
         maskPath: String? = null,
         captionPath: String? = null
     ): List<String> {
-        val cmd = mutableListOf(ffmpegBinPath, "-y")
+        val cmd = mutableListOf(ffmpegBinPath, "-nostdin", "-y")
+        val rawSpanMs = clampedRawSpanMs(config)
         if (sourceType != StickerSourceType.GIF) {
             cmd += listOf(
                 "-ss", formatSeconds(config.startMs),
-                "-t", formatSeconds(clampedRawSpanMs(config))
+                "-t", formatSeconds(rawSpanMs)
             )
+        } else {
+            cmd += listOf("-ignore_loop", "1")
         }
         cmd += listOf("-i", inputPath)
 
@@ -219,17 +245,23 @@ object StickerValidation {
             }
         }
         val finalMap = "[$currentLabel]"
+        val effectiveDurationSec = formatSeconds(
+            effectiveDurationMs(config.startMs, config.startMs + rawSpanMs, config.speed)
+        )
 
         cmd += listOf(
             "-filter_complex", filterComplex,
             "-map", finalMap,
-            "-c:v", "libwebp",
+            "-c:v", "libwebp_anim",
+            "-pix_fmt", "yuva420p",
             "-lossless", "0",
-            "-compression_level", "6",
+            "-compression_level", "3",
+            "-preset", "default",
             "-q:v", quality.toString(),
             "-loop", "0",
             "-an",
-            "-vsync", "0",
+            "-fps_mode", "passthrough",
+            "-t", effectiveDurationSec,
             outputPath
         )
         return cmd

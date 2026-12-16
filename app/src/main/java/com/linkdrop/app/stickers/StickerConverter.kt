@@ -20,10 +20,17 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import com.linkdrop.app.engine.YtDlpEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.ArrayDeque
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.max
 import kotlin.math.min
 
@@ -38,7 +45,8 @@ class StickerConverter(
     suspend fun generatePreview(
         sourceUri: Uri,
         sourceType: StickerSourceType,
-        config: StickerEditConfig
+        config: StickerEditConfig,
+        onProgress: (String) -> Unit = {}
     ): GeneratedStickerPreview = withContext(Dispatchers.IO) {
         val resolvedType = StickerSourceType.resolve(
             hint = sourceType,
@@ -49,8 +57,10 @@ class StickerConverter(
         val outWebp = File(workDir, "preview_${System.currentTimeMillis()}.webp")
 
         if (!config.isAnimated) {
+            onProgress("Processando imagem...")
             val rawBitmap = loadStaticBitmap(sourceUri, resolvedType, config.startMs, maxDimensionPx = null)
             val segmented = if (config.removeBackground) {
+                onProgress("Removendo fundo (IA)...")
                 backgroundRemover.removeBackground(rawBitmap)
             } else {
                 rawBitmap
@@ -59,6 +69,7 @@ class StickerConverter(
             if (segmented !== rawBitmap) rawBitmap.recycle()
             if (composed !== segmented) segmented.recycle()
 
+            onProgress("Compactando WebP...")
             val usedQ = compressStaticWebpUnderLimit(composed, outWebp)
             composed.recycle()
 
@@ -70,10 +81,14 @@ class StickerConverter(
                 usedQuality = usedQ
             )
         } else {
-            ytDlpEngine.ensureInitialized()
+            onProgress("Inicializando FFmpeg...")
+            withTimeout(30_000L) {
+                ytDlpEngine.ensureInitialized()
+            }
+            onProgress("Preparando arquivo...")
             val inputFile = copyUriToTempFile(sourceUri, resolvedType.defaultTempExtension)
             try {
-                encodeAnimatedWebpAdaptive(inputFile, outWebp, config, resolvedType)
+                encodeAnimatedWebpAdaptive(inputFile, outWebp, config, resolvedType, onProgress)
             } finally {
                 inputFile.delete()
             }
@@ -254,15 +269,22 @@ class StickerConverter(
         return chosenQ
     }
 
-    private fun encodeAnimatedWebpAdaptive(
+    private suspend fun encodeAnimatedWebpAdaptive(
         inputFile: File,
         outFile: File,
         config: StickerEditConfig,
-        sourceType: StickerSourceType
+        sourceType: StickerSourceType,
+        onProgress: (String) -> Unit
     ): GeneratedStickerPreview {
         val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
         val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
         val pythonLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
+        val aria2cLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/aria2c/usr/lib")
+        val envOverrides = mapOf(
+            "LD_LIBRARY_PATH" to "${ffmpegLibDir.absolutePath}:${pythonLibDir.absolutePath}:${aria2cLibDir.absolutePath}",
+            "PATH" to "${System.getenv("PATH").orEmpty()}:${context.applicationInfo.nativeLibraryDir}",
+            "TMPDIR" to context.cacheDir.absolutePath
+        )
 
         val hasShapeMask = config.shape != StickerShape.SQUARE
         val maskFile = if (hasShapeMask) createShapeMaskPng(config.shape) else null
@@ -270,11 +292,22 @@ class StickerConverter(
         val captionFile = if (hasCaption) createCaptionOverlayPng(config) else null
 
         val ladder = StickerValidation.buildAdaptiveQualityLadder(config.targetFps, config.qualityLevel)
+        if (ladder.isEmpty()) {
+            throw IllegalStateException("Configuração de qualidade inválida para figurinha animada.")
+        }
         var lastResult: GeneratedStickerPreview? = null
+        var attemptIdx: Int? = 0
 
         try {
-            for ((fps, quality) in ladder) {
+            while (attemptIdx != null) {
+                val idx = attemptIdx
+                val (fps, quality) = ladder[idx]
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("Conversão cancelada.")
+                }
                 if (outFile.exists()) outFile.delete()
+                onProgress("Convertendo (${fps}fps · q${quality})...")
+
                 val cmd = StickerValidation.buildAnimatedFfmpegCommand(
                     ffmpegBinPath = ffmpegBin.absolutePath,
                     inputPath = inputFile.absolutePath,
@@ -287,31 +320,95 @@ class StickerConverter(
                     captionPath = captionFile?.absolutePath
                 )
 
-                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
-                pb.environment()["LD_LIBRARY_PATH"] = "${ffmpegLibDir.absolutePath}:${pythonLibDir.absolutePath}"
-                pb.environment()["PATH"] = "${System.getenv("PATH")}:${context.applicationInfo.nativeLibraryDir}"
-                val proc = pb.start()
-                val logOutput = proc.inputStream.bufferedReader().readText()
-                val exitCode = proc.waitFor()
+                val (exitCode, logOutput) = runFfmpegProcess(
+                    cmd = cmd,
+                    envOverrides = envOverrides,
+                    timeoutMs = 45_000L
+                )
                 if (exitCode != 0 || !outFile.exists() || outFile.length() == 0L) {
-                    throw IllegalStateException("FFmpeg falhou ao gerar figurinha: ${logOutput.takeLast(240)}")
+                    throw IllegalStateException("FFmpeg falhou ao gerar figurinha: $logOutput")
                 }
 
+                val sizeBytes = outFile.length()
                 lastResult = GeneratedStickerPreview(
                     filePath = outFile.absolutePath,
-                    fileSizeBytes = outFile.length(),
+                    fileSizeBytes = sizeBytes,
                     isAnimated = true,
                     usedFps = fps,
                     usedQuality = quality
                 )
-                if (outFile.length() <= StickerValidation.MAX_ANIMATED_BYTES) {
+                if (sizeBytes <= StickerValidation.MAX_ANIMATED_BYTES) {
                     return lastResult
                 }
+
+                val nextIdx = StickerValidation.chooseNextLadderIndex(
+                    currentIndex = idx,
+                    ladder = ladder,
+                    outputBytes = sizeBytes
+                )
+                if (nextIdx != null) {
+                    val sizeKb = (sizeBytes + 1023L) / 1024L
+                    onProgress("Otimizando tamanho (${sizeKb} KB > 500 KB)...")
+                }
+                attemptIdx = nextIdx
             }
             return lastResult ?: throw IllegalStateException("Falha ao gerar figurinha WebP.")
         } finally {
             maskFile?.delete()
             captionFile?.delete()
+        }
+    }
+
+    private suspend fun runFfmpegProcess(
+        cmd: List<String>,
+        envOverrides: Map<String, String>,
+        timeoutMs: Long = 45_000L
+    ): Pair<Int, String> {
+        val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+        pb.environment().putAll(envOverrides)
+        val proc = pb.start()
+        runCatching { proc.outputStream.close() }
+
+        val recentLines = ArrayDeque<String>(40)
+        val readerThread = thread(start = true, isDaemon = true, name = "ffmpeg-log-drain") {
+            runCatching {
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        synchronized(recentLines) {
+                            if (recentLines.size >= 40) {
+                                recentLines.removeFirst()
+                            }
+                            recentLines.addLast(line)
+                        }
+                    }
+                }
+            }
+        }
+
+        try {
+            val startNs = System.nanoTime()
+            while (true) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("Conversão cancelada.")
+                }
+                if (proc.waitFor(200L, TimeUnit.MILLISECONDS)) {
+                    readerThread.join(1_000L)
+                    val logTail = synchronized(recentLines) {
+                        recentLines.joinToString("\n").takeLast(240)
+                    }
+                    return proc.exitValue() to logTail
+                }
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                if (elapsedMs >= timeoutMs) {
+                    throw IllegalStateException("Tempo limite excedido ao converter figurinha (${timeoutMs / 1000L}s).")
+                }
+            }
+        } finally {
+            if (proc.isAlive) {
+                proc.destroyForcibly()
+                runCatching { proc.waitFor(1_000L, TimeUnit.MILLISECONDS) }
+            }
+            runCatching { readerThread.join(500L) }
         }
     }
 

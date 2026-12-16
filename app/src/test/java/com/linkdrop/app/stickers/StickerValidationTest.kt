@@ -105,7 +105,7 @@ class StickerValidationTest {
     }
 
     @Test
-    fun `buildAnimatedFfmpegCommand omits input seek for GIF and maps mask and caption overlays`() {
+    fun `buildAnimatedFfmpegCommand omits input seek for GIF and applies optimized WebP flags`() {
         val videoCmd = StickerValidation.buildAnimatedFfmpegCommand(
             ffmpegBinPath = "/bin/ffmpeg",
             inputPath = "/tmp/in.mp4",
@@ -118,8 +118,18 @@ class StickerValidationTest {
         val ssIdx = videoCmd.indexOf("-ss")
         val inputIdx = videoCmd.indexOf("-i")
         assertTrue(ssIdx in 0 until inputIdx)
-        assertTrue(videoCmd.contains("-t"))
-        assertEquals("[base]", videoCmd[videoCmd.indexOf("-map") + 1])
+        assertTrue(videoCmd.indexOf("-t") in 0 until inputIdx)
+        assertTrue(videoCmd.contains("-nostdin"))
+        assertFalse(videoCmd.contains("-ignore_loop"))
+        assertEquals("libwebp_anim", videoCmd[videoCmd.indexOf("-c:v") + 1])
+        assertEquals("yuva420p", videoCmd[videoCmd.indexOf("-pix_fmt") + 1])
+        assertEquals("3", videoCmd[videoCmd.indexOf("-compression_level") + 1])
+        assertEquals("passthrough", videoCmd[videoCmd.indexOf("-fps_mode") + 1])
+        val videoMapIdx = videoCmd.indexOf("-map")
+        assertEquals("[base]", videoCmd[videoMapIdx + 1])
+        val videoOutTIdx = videoCmd.lastIndexOf("-t")
+        assertTrue(videoOutTIdx > videoMapIdx)
+        assertEquals("3.000", videoCmd[videoOutTIdx + 1])
 
         val gifCmd = StickerValidation.buildAnimatedFfmpegCommand(
             ffmpegBinPath = "/bin/ffmpeg",
@@ -132,12 +142,52 @@ class StickerValidationTest {
             maskPath = "/tmp/mask.png",
             captionPath = "/tmp/caption.png"
         )
+        val gifInputIdx = gifCmd.indexOf("-i")
         assertFalse(gifCmd.contains("-ss"))
-        assertFalse(gifCmd.contains("-t"))
+        assertTrue(gifCmd.contains("-nostdin"))
+        val ignoreLoopIdx = gifCmd.indexOf("-ignore_loop")
+        assertTrue(ignoreLoopIdx in 0 until gifInputIdx)
+        assertEquals("1", gifCmd[ignoreLoopIdx + 1])
+        assertFalse(gifCmd.subList(0, gifInputIdx).contains("-t"))
+        assertEquals("libwebp_anim", gifCmd[gifCmd.indexOf("-c:v") + 1])
+        assertEquals("yuva420p", gifCmd[gifCmd.indexOf("-pix_fmt") + 1])
+        assertEquals("3", gifCmd[gifCmd.indexOf("-compression_level") + 1])
+        assertEquals("passthrough", gifCmd[gifCmd.indexOf("-fps_mode") + 1])
         val filterGraph = gifCmd[gifCmd.indexOf("-filter_complex") + 1]
         assertTrue(filterGraph.contains("trim=start=1.000:duration=3.000"))
         assertTrue(filterGraph.contains("[base][1:v]alphamerge[shaped]"))
         assertTrue(filterGraph.contains("[shaped][2:v]overlay=0:0[final]"))
-        assertEquals("[final]", gifCmd[gifCmd.indexOf("-map") + 1])
+        val gifMapIdx = gifCmd.indexOf("-map")
+        assertEquals("[final]", gifCmd[gifMapIdx + 1])
+        val gifOutTIdx = gifCmd.lastIndexOf("-t")
+        assertTrue(gifOutTIdx > gifMapIdx)
+        assertEquals("3.000", gifCmd[gifOutTIdx + 1])
+    }
+
+    @Test
+    fun `chooseNextLadderIndex steps sequentially on small overshoot and skips on heavy overshoot`() {
+        val ladder = StickerValidation.buildAdaptiveQualityLadder(15, 75)
+        assertTrue(ladder.size >= 4)
+
+        val slightOvershootNext = StickerValidation.chooseNextLadderIndex(
+            currentIndex = 0,
+            ladder = ladder,
+            outputBytes = StickerValidation.MAX_ANIMATED_BYTES + 20_000L
+        )
+        assertEquals(1, slightOvershootNext)
+
+        val heavyOvershootNext = StickerValidation.chooseNextLadderIndex(
+            currentIndex = 0,
+            ladder = ladder,
+            outputBytes = StickerValidation.MAX_ANIMATED_BYTES * 3L
+        )
+        assertTrue(heavyOvershootNext != null && heavyOvershootNext > 1)
+
+        val endOfLadder = StickerValidation.chooseNextLadderIndex(
+            currentIndex = ladder.lastIndex,
+            ladder = ladder,
+            outputBytes = StickerValidation.MAX_ANIMATED_BYTES * 2L
+        )
+        assertTrue(endOfLadder == null)
     }
 }
