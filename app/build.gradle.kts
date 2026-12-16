@@ -14,8 +14,8 @@ android {
         applicationId = "com.linkdrop.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -116,6 +116,7 @@ dependencies {
     implementation(libs.coil.gif)
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.mlkit.subject.segmentation)
 
     implementation(libs.youtubedl.library)
     implementation(libs.youtubedl.ffmpeg)
