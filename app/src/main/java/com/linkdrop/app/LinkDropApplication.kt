@@ -17,6 +17,9 @@ import com.linkdrop.app.data.worker.DownloadQueueManager
 import com.linkdrop.app.engine.HybridDownloadEngine
 import com.linkdrop.app.engine.NativeImageExtractor
 import com.linkdrop.app.engine.YtDlpEngine
+import com.linkdrop.app.stickers.BackgroundRemover
+import com.linkdrop.app.stickers.StickerConverter
+import com.linkdrop.app.stickers.StickerPackRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,6 +45,10 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var releaseChecker: GithubReleaseChecker
         private set
+    lateinit var stickerPackRepository: StickerPackRepository
+        private set
+    lateinit var stickerConverter: StickerConverter
+        private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -58,6 +65,8 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         hybridEngine = HybridDownloadEngine(ytDlpEngine, nativeImageExtractor)
         queueManager = DownloadQueueManager(this, database.downloadDao(), hybridEngine)
         releaseChecker = GithubReleaseChecker()
+        stickerPackRepository = StickerPackRepository(this, database.stickerDao(), mediaStoreSaver)
+        stickerConverter = StickerConverter(this, ytDlpEngine, BackgroundRemover())
 
         appScope.launch {
             runCatching {

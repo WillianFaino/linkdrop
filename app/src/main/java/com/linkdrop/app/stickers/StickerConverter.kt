@@ -1,0 +1,346 @@
+package com.linkdrop.app.stickers
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ImageDecoder
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import com.linkdrop.app.engine.YtDlpEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+
+class StickerConverter(
+    private val context: Context,
+    private val ytDlpEngine: YtDlpEngine,
+    private val backgroundRemover: BackgroundRemover
+) {
+    private val workDir: File
+        get() = File(context.cacheDir, "sticker_work").apply { if (!exists()) mkdirs() }
+
+    suspend fun generatePreview(
+        sourceUri: Uri,
+        isSourceVideo: Boolean,
+        config: StickerEditConfig
+    ): GeneratedStickerPreview = withContext(Dispatchers.IO) {
+        workDir.listFiles()?.forEach { it.deleteRecursively() }
+        val outWebp = File(workDir, "preview_${System.currentTimeMillis()}.webp")
+
+        if (!config.isAnimated) {
+            val rawBitmap = loadStaticBitmap(sourceUri, isSourceVideo, config.startMs)
+            val segmented = if (config.removeBackground) {
+                backgroundRemover.removeBackground(rawBitmap)
+            } else {
+                rawBitmap
+            }
+            val composed = composeStaticStickerBitmap(segmented, config)
+            if (segmented !== rawBitmap) rawBitmap.recycle()
+            if (composed !== segmented) segmented.recycle()
+
+            val usedQ = compressStaticWebpUnderLimit(composed, outWebp)
+            composed.recycle()
+
+            GeneratedStickerPreview(
+                filePath = outWebp.absolutePath,
+                fileSizeBytes = outWebp.length(),
+                isAnimated = false,
+                usedFps = 1,
+                usedQuality = usedQ
+            )
+        } else {
+            ytDlpEngine.ensureInitialized()
+            val inputFile = copyUriToTempFile(sourceUri, if (isSourceVideo) "mp4" else "gif")
+            try {
+                encodeAnimatedWebpAdaptive(inputFile, outWebp, config)
+            } finally {
+                inputFile.delete()
+            }
+        }
+    }
+
+    private fun loadStaticBitmap(uri: Uri, isVideo: Boolean, frameTimeMs: Long): Bitmap {
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                return retriever.getFrameAtTime(frameTimeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.getFrameAtTime(0L)
+                    ?: throw IllegalStateException("Não foi possível extrair frame do vídeo.")
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = true
+            }
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)
+            } ?: throw IllegalStateException("Não foi possível abrir a imagem.")
+        }
+    }
+
+    private fun composeStaticStickerBitmap(src: Bitmap, config: StickerEditConfig): Bitmap {
+        val size = StickerValidation.STICKER_SIZE_PX
+        val output = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+        val srcW = src.width.toFloat().coerceAtLeast(1f)
+        val srcH = src.height.toFloat().coerceAtLeast(1f)
+        val scale = when (config.cropMode) {
+            StickerCropMode.FILL_SQUARE -> max(size / srcW, size / srcH)
+            StickerCropMode.FIT_TRANSPARENT -> min(size / srcW, size / srcH)
+        }
+        val drawW = srcW * scale
+        val drawH = srcH * scale
+        val left = (size - drawW) / 2f
+        val top = (size - drawH) / 2f
+        val dstRect = RectF(left, top, left + drawW, top + drawH)
+
+        canvas.save()
+        when (config.shape) {
+            StickerShape.SQUARE -> Unit
+            StickerShape.ROUNDED -> {
+                val path = Path().apply { addRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 64f, 64f, Path.Direction.CW) }
+                canvas.clipPath(path)
+            }
+            StickerShape.CIRCLE -> {
+                val path = Path().apply { addOval(RectF(8f, 8f, size - 8f, size - 8f), Path.Direction.CW) }
+                canvas.clipPath(path)
+            }
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(src, null, dstRect, paint)
+        canvas.restore()
+
+        if (config.captionText.isNotBlank() && config.captionPosition != StickerTextPosition.NONE) {
+            drawCaptionOnCanvas(canvas, config)
+        }
+        return output
+    }
+
+    private fun compressStaticWebpUnderLimit(bitmap: Bitmap, outFile: File): Int {
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
+        val qualities = listOf(90, 78, 65, 52, 40, 28, 18)
+        var chosenQ = qualities.last()
+        for (q in qualities) {
+            val baos = ByteArrayOutputStream()
+            bitmap.compress(format, q, baos)
+            val bytes = baos.toByteArray()
+            chosenQ = q
+            if (bytes.size <= StickerValidation.MAX_STATIC_BYTES || q == qualities.last()) {
+                outFile.writeBytes(bytes)
+                break
+            }
+        }
+        return chosenQ
+    }
+
+    private fun encodeAnimatedWebpAdaptive(
+        inputFile: File,
+        outFile: File,
+        config: StickerEditConfig
+    ): GeneratedStickerPreview {
+        val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+        val pythonLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
+
+        val hasShapeMask = config.shape != StickerShape.SQUARE
+        val maskFile = if (hasShapeMask) createShapeMaskPng(config.shape) else null
+        val hasCaption = config.captionText.isNotBlank() && config.captionPosition != StickerTextPosition.NONE
+        val captionFile = if (hasCaption) createCaptionOverlayPng(config) else null
+
+        val rawSpanMs = (config.endMs - config.startMs).coerceIn(
+            StickerValidation.MIN_DURATION_MS,
+            (StickerValidation.MAX_DURATION_MS * config.speed).toLong()
+        )
+        val startSec = String.format(Locale.US, "%.3f", config.startMs.coerceAtLeast(0L) / 1000.0)
+        val spanSec = String.format(Locale.US, "%.3f", rawSpanMs / 1000.0)
+
+        val ladder = StickerValidation.buildAdaptiveQualityLadder(config.targetFps, config.qualityLevel)
+        var lastResult: GeneratedStickerPreview? = null
+
+        try {
+            for ((fps, quality) in ladder) {
+                if (outFile.exists()) outFile.delete()
+                val cmd = mutableListOf(
+                    ffmpegBin.absolutePath,
+                    "-y",
+                    "-ss", startSec,
+                    "-t", spanSec,
+                    "-i", inputFile.absolutePath
+                )
+                var nextInputIndex = 1
+                val maskIdx = if (maskFile != null) {
+                    cmd += listOf("-i", maskFile.absolutePath)
+                    nextInputIndex++
+                } else -1
+                val capIdx = if (captionFile != null) {
+                    cmd += listOf("-i", captionFile.absolutePath)
+                    nextInputIndex++
+                } else -1
+
+                val baseFilter = StickerValidation.buildFfmpegVideoFilter(config, fps)
+                val filterComplex = buildString {
+                    append("[0:v]").append(baseFilter)
+                    var currentLabel = "base"
+                    append("[").append(currentLabel).append("]")
+                    if (maskIdx >= 0) {
+                        append(";[").append(currentLabel).append("][").append(maskIdx).append(":v]alphamerge[shaped]")
+                        currentLabel = "shaped"
+                    }
+                    if (capIdx >= 0) {
+                        append(";[").append(currentLabel).append("][").append(capIdx).append(":v]overlay=0:0[final]")
+                        currentLabel = "final"
+                    }
+                }
+                val finalMap = when {
+                    capIdx >= 0 -> "[final]"
+                    maskIdx >= 0 -> "[shaped]"
+                    else -> "[base]"
+                }
+
+                cmd += listOf(
+                    "-filter_complex", filterComplex,
+                    "-map", finalMap,
+                    "-c:v", "libwebp",
+                    "-lossless", "0",
+                    "-compression_level", "6",
+                    "-q:v", quality.toString(),
+                    "-loop", "0",
+                    "-an",
+                    "-vsync", "0",
+                    outFile.absolutePath
+                )
+
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                pb.environment()["LD_LIBRARY_PATH"] = "${ffmpegLibDir.absolutePath}:${pythonLibDir.absolutePath}"
+                pb.environment()["PATH"] = "${System.getenv("PATH")}:${context.applicationInfo.nativeLibraryDir}"
+                val proc = pb.start()
+                val logOutput = proc.inputStream.bufferedReader().readText()
+                val exitCode = proc.waitFor()
+                if (exitCode != 0 || !outFile.exists() || outFile.length() == 0L) {
+                    throw IllegalStateException("FFmpeg falhou ao gerar figurinha: ${logOutput.takeLast(240)}")
+                }
+
+                lastResult = GeneratedStickerPreview(
+                    filePath = outFile.absolutePath,
+                    fileSizeBytes = outFile.length(),
+                    isAnimated = true,
+                    usedFps = fps,
+                    usedQuality = quality
+                )
+                if (outFile.length() <= StickerValidation.MAX_ANIMATED_BYTES) {
+                    return lastResult
+                }
+            }
+            return lastResult ?: throw IllegalStateException("Falha ao gerar figurinha WebP.")
+        } finally {
+            maskFile?.delete()
+            captionFile?.delete()
+        }
+    }
+
+    private fun createShapeMaskPng(shape: StickerShape): File {
+        val size = StickerValidation.STICKER_SIZE_PX
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.argb(0, 0, 0, 0))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        when (shape) {
+            StickerShape.ROUNDED -> canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 64f, 64f, paint)
+            StickerShape.CIRCLE -> canvas.drawOval(RectF(8f, 8f, size - 8f, size - 8f), paint)
+            StickerShape.SQUARE -> canvas.drawRect(Rect(0, 0, size, size), paint)
+        }
+        val file = File(workDir, "mask_${System.currentTimeMillis()}.png")
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return file
+    }
+
+    private fun createCaptionOverlayPng(config: StickerEditConfig): File {
+        val size = StickerValidation.STICKER_SIZE_PX
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        drawCaptionOnCanvas(canvas, config)
+        val file = File(workDir, "caption_${System.currentTimeMillis()}.png")
+        file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        return file
+    }
+
+    private fun drawCaptionOnCanvas(canvas: Canvas, config: StickerEditConfig) {
+        val size = StickerValidation.STICKER_SIZE_PX
+        val maxWidth = size - 48
+        val textColor = config.captionTextColorArgb.toInt()
+        val strokeColor = if (textColor == Color.BLACK) Color.WHITE else Color.BLACK
+
+        val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = textColor
+            textSize = 54f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val strokePaint = TextPaint(fillPaint).apply {
+            color = strokeColor
+            style = Paint.Style.STROKE
+            strokeWidth = 11f
+            strokeJoin = Paint.Join.ROUND
+        }
+
+        val strokeLayout = StaticLayout.Builder.obtain(
+            config.captionText, 0, config.captionText.length, strokePaint, maxWidth
+        ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(3).build()
+
+        val fillLayout = StaticLayout.Builder.obtain(
+            config.captionText, 0, config.captionText.length, fillPaint, maxWidth
+        ).setAlignment(Layout.Alignment.ALIGN_CENTER).setMaxLines(3).build()
+
+        val y = when (config.captionPosition) {
+            StickerTextPosition.TOP -> 24f
+            StickerTextPosition.BOTTOM -> (size - fillLayout.height - 26f).coerceAtLeast(16f)
+            StickerTextPosition.NONE -> return
+        }
+
+        canvas.save()
+        canvas.translate(24f, y)
+        strokeLayout.draw(canvas)
+        fillLayout.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun copyUriToTempFile(uri: Uri, fallbackExt: String): File {
+        val out = File(workDir, "src_${System.currentTimeMillis()}.$fallbackExt")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("Não foi possível ler o arquivo de origem.")
+        return out
+    }
+}
