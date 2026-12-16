@@ -12,6 +12,7 @@ import com.linkdrop.app.data.cookies.CookieStore
 import com.linkdrop.app.data.db.LinkDropDatabase
 import com.linkdrop.app.data.prefs.AppPreferences
 import com.linkdrop.app.data.storage.MediaStoreSaver
+import com.linkdrop.app.data.update.ApkUpdater
 import com.linkdrop.app.data.update.GithubReleaseChecker
 import com.linkdrop.app.data.worker.DownloadQueueManager
 import com.linkdrop.app.engine.HybridDownloadEngine
@@ -45,6 +46,8 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         private set
     lateinit var releaseChecker: GithubReleaseChecker
         private set
+    lateinit var apkUpdater: ApkUpdater
+        private set
     lateinit var stickerPackRepository: StickerPackRepository
         private set
     lateinit var stickerConverter: StickerConverter
@@ -65,10 +68,12 @@ class LinkDropApplication : Application(), ImageLoaderFactory {
         hybridEngine = HybridDownloadEngine(ytDlpEngine, nativeImageExtractor)
         queueManager = DownloadQueueManager(this, database.downloadDao(), preferences, hybridEngine)
         releaseChecker = GithubReleaseChecker()
+        apkUpdater = ApkUpdater(this)
         stickerPackRepository = StickerPackRepository(this, database.stickerDao(), mediaStoreSaver)
         stickerConverter = StickerConverter(this, ytDlpEngine, BackgroundRemover())
 
         appScope.launch {
+            runCatching { apkUpdater.cleanupOldApks() }
             runCatching {
                 ytDlpEngine.ensureInitialized()
                 if (preferences.currentSettings().autoUpdateYtDlp) {
