@@ -34,54 +34,29 @@ enum class GifPreset(
     HIGH_720P_20FPS("Alta (720p · 20fps)", 720, 20, 256)
 }
 
+enum class QuickShareAction(val label: String, val description: String) {
+    ASK_BOTTOM_SHEET("Perguntar no Bottom Sheet", "Abre as opções sobre o app atual com Baixar agora e Adicionar à fila."),
+    DOWNLOAD_NOW("Baixar imediatamente", "Pula o diálogo e já inicia o download usando os padrões."),
+    QUEUE_SILENT("Só adicionar à fila (silencioso)", "Guarda na fila para baixar depois sem abrir nenhuma janela.")
+}
+
 enum class SocialPlatform(
     val displayName: String,
     val loginUrl: String,
     val domains: List<String>
 ) {
-    INSTAGRAM(
-        displayName = "Instagram",
-        loginUrl = "https://www.instagram.com/accounts/login/",
-        domains = listOf("instagram.com", "instagr.am")
-    ),
-    TIKTOK(
-        displayName = "TikTok",
-        loginUrl = "https://www.tiktok.com/login",
-        domains = listOf("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
-    ),
-    TWITTER_X(
-        displayName = "X (Twitter)",
-        loginUrl = "https://x.com/i/flow/login",
-        domains = listOf("x.com", "twitter.com", "mobile.twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com")
-    ),
-    YOUTUBE(
-        displayName = "YouTube",
-        loginUrl = "https://accounts.google.com/ServiceLogin?service=youtube",
-        domains = listOf("youtube.com", "youtu.be", "music.youtube.com", "m.youtube.com")
-    ),
-    REDDIT(
-        displayName = "Reddit",
-        loginUrl = "https://www.reddit.com/login/",
-        domains = listOf("reddit.com", "old.reddit.com", "redd.it", "v.redd.it", "i.redd.it")
-    ),
-    FACEBOOK(
-        displayName = "Facebook",
-        loginUrl = "https://m.facebook.com/login/",
-        domains = listOf("facebook.com", "m.facebook.com", "fb.watch", "fb.com")
-    ),
-    THREADS(
-        displayName = "Threads",
-        loginUrl = "https://www.threads.net/login",
-        domains = listOf("threads.net", "threads.com")
-    ),
-    GENERIC(
-        displayName = "Link Web",
-        loginUrl = "",
-        domains = emptyList()
-    )
+    INSTAGRAM("Instagram", "https://www.instagram.com/accounts/login/", listOf("instagram.com", "instagr.am")),
+    TIKTOK("TikTok", "https://www.tiktok.com/login", listOf("tiktok.com", "vm.tiktok.com", "vt.tiktok.com")),
+    TWITTER_X("X (Twitter)", "https://x.com/i/flow/login", listOf("x.com", "twitter.com", "mobile.twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com")),
+    YOUTUBE("YouTube", "https://accounts.google.com/ServiceLogin?service=youtube", listOf("youtube.com", "youtu.be", "music.youtube.com", "m.youtube.com")),
+    REDDIT("Reddit", "https://www.reddit.com/login/", listOf("reddit.com", "old.reddit.com", "redd.it", "v.redd.it", "i.redd.it")),
+    FACEBOOK("Facebook", "https://m.facebook.com/login/", listOf("facebook.com", "m.facebook.com", "fb.watch", "fb.com")),
+    THREADS("Threads", "https://www.threads.net/login", listOf("threads.net", "threads.com")),
+    GENERIC("Link Web", "", emptyList())
 }
 
 enum class DownloadStatus(val label: String) {
+    WAITING("Aguardando"),
     QUEUED("Na fila"),
     EXTRACTING("Analisando"),
     DOWNLOADING("Baixando"),
