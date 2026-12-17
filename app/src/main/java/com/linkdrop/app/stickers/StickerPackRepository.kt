@@ -45,7 +45,8 @@ class StickerPackRepository(
     suspend fun createPack(
         name: String,
         publisher: String,
-        isAnimated: Boolean
+        isAnimated: Boolean,
+        hasSound: Boolean = false
     ): StickerPackEntity = withContext(Dispatchers.IO) {
         val packId = "pack_${UUID.randomUUID().toString().take(8)}"
         val dir = packDir(packId)
@@ -57,6 +58,7 @@ class StickerPackRepository(
             name = name.trim().ifBlank { "Minhas Figurinhas" }.take(128),
             publisher = publisher.trim().ifBlank { "LinkDrop" }.take(128),
             isAnimated = isAnimated,
+            hasSound = hasSound,
             trayIconFile = trayName
         )
         dao.upsertPack(entity)
@@ -72,14 +74,16 @@ class StickerPackRepository(
         packId: String,
         generatedWebpFile: File,
         isAnimated: Boolean,
+        generatedSoundFile: File? = null,
         emojis: String = "✨,😂"
     ): StickerItemEntity = withContext(Dispatchers.IO) {
         val pack = dao.getPackById(packId)
             ?: throw IllegalStateException("Pacote não encontrado.")
-        if (pack.isAnimated != isAnimated) {
+        val hasSound = generatedSoundFile != null
+        if (pack.isAnimated != isAnimated || pack.hasSound != hasSound) {
+            val expectedCategory = StickerPackCategory.of(pack.isAnimated, pack.hasSound).label
             throw IllegalStateException(
-                if (pack.isAnimated) "Este pacote aceita apenas figurinhas animadas."
-                else "Este pacote aceita apenas figurinhas estáticas."
+                "Este pacote aceita apenas figurinhas da categoria \"$expectedCategory\"."
             )
         }
 
@@ -88,10 +92,23 @@ class StickerPackRepository(
             throw IllegalStateException("O pacote atingiu o limite máximo de 30 figurinhas do WhatsApp.")
         }
 
+        if (generatedSoundFile != null) {
+            StickerSoundValidator.validateOggOpusFile(generatedSoundFile)
+        }
+
         val stickerId = UUID.randomUUID().toString().take(12)
         val fileName = "st_$stickerId.webp"
         val destFile = stickerFile(packId, fileName)
         generatedWebpFile.copyTo(destFile, overwrite = true)
+
+        var soundFileName: String? = null
+        var soundFileSize = 0L
+        if (generatedSoundFile != null) {
+            soundFileName = "st_$stickerId.opus"
+            val destSound = stickerFile(packId, soundFileName)
+            generatedSoundFile.copyTo(destSound, overwrite = true)
+            soundFileSize = destSound.length()
+        }
 
         if (currentItems.isEmpty()) {
             generateTrayIconFromWebp(destFile, trayIconFile(packId, pack.trayIconFile))
@@ -104,6 +121,8 @@ class StickerPackRepository(
             emojis = emojis,
             fileSizeBytes = destFile.length(),
             isAnimated = isAnimated,
+            soundFileName = soundFileName,
+            soundFileSizeBytes = soundFileSize,
             sortOrder = (currentItems.maxOfOrNull { it.sortOrder } ?: 0) + 1
         )
         dao.upsertSticker(item)
@@ -116,8 +135,9 @@ class StickerPackRepository(
         if (item.packId == targetPackId) return@withContext
         val targetPack = dao.getPackById(targetPackId)
             ?: throw IllegalStateException("Pacote de destino não encontrado.")
-        if (targetPack.isAnimated != item.isAnimated) {
-            throw IllegalStateException("O pacote de destino precisa ser do mesmo tipo (Animado/Estático).")
+        if (targetPack.isAnimated != item.isAnimated || targetPack.hasSound != item.hasSound) {
+            val categoryLabel = StickerPackCategory.of(item.isAnimated, item.hasSound).label
+            throw IllegalStateException("O pacote de destino precisa ser da mesma categoria (\"$categoryLabel\").")
         }
         val targetCount = dao.getStickersInPackOnce(targetPackId).size
         if (targetCount >= StickerValidation.MAX_PACK_STICKERS) {
@@ -129,6 +149,15 @@ class StickerPackRepository(
         if (src.exists()) {
             src.copyTo(dst, overwrite = true)
             src.delete()
+        }
+        val soundName = item.soundFileName
+        if (!soundName.isNullOrBlank()) {
+            val srcSound = stickerFile(item.packId, soundName)
+            val dstSound = stickerFile(targetPackId, soundName)
+            if (srcSound.exists()) {
+                srcSound.copyTo(dstSound, overwrite = true)
+                srcSound.delete()
+            }
         }
         if (targetCount == 0 && dst.exists()) {
             generateTrayIconFromWebp(dst, trayIconFile(targetPackId, targetPack.trayIconFile))
@@ -142,6 +171,10 @@ class StickerPackRepository(
     suspend fun deleteSticker(stickerId: String) = withContext(Dispatchers.IO) {
         val item = dao.getStickerById(stickerId) ?: return@withContext
         stickerFile(item.packId, item.fileName).delete()
+        val soundName = item.soundFileName
+        if (!soundName.isNullOrBlank()) {
+            stickerFile(item.packId, soundName).delete()
+        }
         dao.deleteSticker(stickerId)
         dao.bumpPackVersion(item.packId)
     }
@@ -182,6 +215,18 @@ class StickerPackRepository(
                     throw IllegalStateException(
                         "A figurinha ${index + 1} tem ${sizeKb} KB e excede o limite de ${limitKb} KB do WhatsApp."
                     )
+                }
+                val soundName = item.soundFileName
+                if (!soundName.isNullOrBlank()) {
+                    if (!StickerSoundValidator.isSupportedSoundFileName(soundName)) {
+                        throw IllegalStateException("Som da figurinha ${index + 1} inválido: nome de arquivo não suportado.")
+                    }
+                    val soundFile = stickerFile(packId, soundName)
+                    runCatching {
+                        StickerSoundValidator.validateOggOpusFile(soundFile)
+                    }.onFailure { err ->
+                        throw IllegalStateException("Som da figurinha ${index + 1} inválido: ${err.message}")
+                    }
                 }
             }
             val fallbackSticker = items.firstOrNull()?.let { stickerFile(pack.id, it.fileName) }

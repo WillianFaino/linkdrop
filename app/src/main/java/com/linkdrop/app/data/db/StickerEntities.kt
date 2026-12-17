@@ -11,6 +11,7 @@ data class StickerPackEntity(
     val name: String,
     val publisher: String,
     val isAnimated: Boolean,
+    val hasSound: Boolean = false,
     val trayIconFile: String,
     val imageDataVersion: Int = 1,
     val createdAt: Long = System.currentTimeMillis(),
@@ -36,6 +37,11 @@ data class StickerItemEntity(
     val emojis: String = "✨,😂",
     val fileSizeBytes: Long,
     val isAnimated: Boolean,
+    val soundFileName: String? = null,
+    val soundFileSizeBytes: Long = 0L,
     val sortOrder: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
-)
+) {
+    val hasSound: Boolean
+        get() = !soundFileName.isNullOrBlank()
+}

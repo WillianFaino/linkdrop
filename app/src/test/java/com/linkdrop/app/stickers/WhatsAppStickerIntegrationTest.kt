@@ -131,7 +131,12 @@ class WhatsAppStickerIntegrationTest {
 
         val stickerCols = StickerPackContentProvider.STICKER_COLUMNS.toList()
         assertEquals(
-            listOf("sticker_file_name", "sticker_emoji", "sticker_accessibility_text"),
+            listOf(
+                "sticker_file_name",
+                "sticker_emoji",
+                "sticker_accessibility_text",
+                "sticker_sound_file_name"
+            ),
             stickerCols
         )
     }

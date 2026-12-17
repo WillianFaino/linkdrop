@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,15 +28,19 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -71,11 +76,13 @@ import com.linkdrop.app.data.db.StickerItemEntity
 import com.linkdrop.app.data.db.StickerPackEntity
 import com.linkdrop.app.data.prefs.UserSettings
 import com.linkdrop.app.stickers.InstalledWhatsAppTarget
+import com.linkdrop.app.stickers.StickerPackCategory
 import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.stickers.StickerValidation
 import com.linkdrop.app.stickers.WhatsAppAddOutcome
 import com.linkdrop.app.stickers.WhatsAppExportRoute
 import com.linkdrop.app.stickers.WhatsAppStickerIntegration
+import com.linkdrop.app.ui.components.rememberStickerSoundPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -90,8 +97,10 @@ fun StickersScreen(
     val packs by app.stickerPackRepository.observeAllPacks().collectAsState(initial = emptyList())
     val allStickers by app.stickerPackRepository.observeAllStickers().collectAsState(initial = emptyList())
     val settings by app.preferences.settingsFlow.collectAsState(initial = UserSettings())
+    val soundPlayer = rememberStickerSoundPlayer()
 
     var activePackId by remember { mutableStateOf<String?>(null) }
+    var selectedCategoryFilter by remember { mutableStateOf<StickerPackCategory?>(null) }
     var showCreatePackDialog by remember { mutableStateOf(false) }
     var selectedSticker by remember { mutableStateOf<StickerItemEntity?>(null) }
     var pendingDeletePack by remember { mutableStateOf<StickerPackEntity?>(null) }
@@ -101,6 +110,12 @@ fun StickersScreen(
     var whitelistedPackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingWhatsAppChoice by remember { mutableStateOf<Pair<StickerPackEntity, List<InstalledWhatsAppTarget>>?>(null) }
     var whatsAppErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(selectedSticker) {
+        if (selectedSticker == null) {
+            soundPlayer.stop()
+        }
+    }
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -214,7 +229,7 @@ fun StickersScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(activePack.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "${packStickers.size}/${StickerValidation.MAX_PACK_STICKERS} · ${if (activePack.isAnimated) "Animado" else "Estático"} · por ${activePack.publisher}",
+                        text = "${packStickers.size}/${StickerValidation.MAX_PACK_STICKERS} · ${StickerPackCategory.of(activePack.isAnimated, activePack.hasSound).label} · por ${activePack.publisher}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -296,16 +311,43 @@ fun StickersScreen(
                         Box(modifier = Modifier.fillMaxSize().padding(6.dp), contentAlignment = Alignment.Center) {
                             AsyncImage(
                                 model = file,
-                                contentDescription = "Figurinha",
+                                contentDescription = if (item.hasSound) "Figurinha com som" else "Figurinha",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize()
                             )
+                            if (item.hasSound) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "Tem som",
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier
+                                            .padding(4.dp)
+                                            .size(14.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
     } else {
+        val filteredPacks = remember(packs, selectedCategoryFilter) {
+            val filter = selectedCategoryFilter
+            if (filter == null) {
+                packs
+            } else {
+                packs.filter { it.isAnimated == filter.isAnimated && it.hasSound == filter.hasSound }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -314,7 +356,7 @@ fun StickersScreen(
         ) {
             Text("Figurinhas", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                text = "Organize seus pacotes e envie direto para o WhatsApp (3 a 30 figurinhas).",
+                text = "Pastas separadas por tipo e som (3 a 30 figurinhas por pacote).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -345,6 +387,31 @@ fun StickersScreen(
                 }
             }
 
+            if (packs.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedCategoryFilter == null,
+                        onClick = { selectedCategoryFilter = null },
+                        label = { Text("Todos") }
+                    )
+                    StickerPackCategory.entries.forEach { category ->
+                        FilterChip(
+                            selected = selectedCategoryFilter == category,
+                            onClick = {
+                                selectedCategoryFilter = if (selectedCategoryFilter == category) null else category
+                            },
+                            label = { Text(category.shortLabel) }
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             if (packs.isEmpty()) {
@@ -363,17 +430,38 @@ fun StickersScreen(
                         )
                     }
                 }
+            } else if (filteredPacks.isEmpty()) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Nenhum pacote na categoria \"${selectedCategoryFilter?.label.orEmpty()}\"",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Toque em 'Novo pacote' para criar uma pasta desta categoria.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(packs, key = { it.id }) { pack ->
+                    items(filteredPacks, key = { it.id }) { pack ->
                         val count = allStickers.count { it.packId == pack.id }
                         val trayFile = app.stickerPackRepository.trayIconFile(pack.id, pack.trayIconFile)
                         val canExportPack = StickerValidation.canExportPackToWhatsApp(count)
                         val isPackAdded = pack.id in whitelistedPackIds
+                        val categoryLabel = StickerPackCategory.of(pack.isAnimated, pack.hasSound).label
                         Card(
                             modifier = Modifier.fillMaxWidth().clickable { activePackId = pack.id },
                             shape = RoundedCornerShape(14.dp),
@@ -401,7 +489,7 @@ fun StickersScreen(
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(pack.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
-                                            text = "$count/30 · ${if (pack.isAnimated) "Animado" else "Estático"} · ${pack.publisher}",
+                                            text = "$count/30 · $categoryLabel · ${pack.publisher}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -456,6 +544,8 @@ fun StickersScreen(
         var name by remember { mutableStateOf("") }
         var author by remember { mutableStateOf("Willian") }
         var isAnimated by remember { mutableStateOf(true) }
+        var hasSound by remember { mutableStateOf(false) }
+        val categoryLabel = StickerPackCategory.of(isAnimated, hasSound).label
         AlertDialog(
             onDismissRequest = { showCreatePackDialog = false },
             title = { Text("Novo pacote de figurinhas") },
@@ -467,12 +557,21 @@ fun StickersScreen(
                         FilterChip(selected = isAnimated, onClick = { isAnimated = true }, label = { Text("Animado") })
                         FilterChip(selected = !isAnimated, onClick = { isAnimated = false }, label = { Text("Estático") })
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = !hasSound, onClick = { hasSound = false }, label = { Text("Sem som") })
+                        FilterChip(selected = hasSound, onClick = { hasSound = true }, label = { Text("Com som") })
+                    }
+                    Text(
+                        text = "Pasta: $categoryLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     scope.launch {
-                        val created = app.stickerPackRepository.createPack(name, author, isAnimated)
+                        val created = app.stickerPackRepository.createPack(name, author, isAnimated, hasSound)
                         activePackId = created.id
                         showCreatePackDialog = false
                     }
@@ -484,12 +583,51 @@ fun StickersScreen(
 
     selectedSticker?.let { item ->
         val file = app.stickerPackRepository.stickerFile(item.packId, item.fileName)
+        val soundFile = item.soundFileName?.let { app.stickerPackRepository.stickerFile(item.packId, it) }
+        val isPlayingSound = soundFile != null && soundPlayer.isPlayingKey(soundFile.absolutePath)
+        val titleText = if (item.hasSound) {
+            val soundKb = (item.soundFileSizeBytes / 1024L).coerceAtLeast(1L)
+            "Figurinha (${item.fileSizeBytes / 1024} KB · Som $soundKb KB)"
+        } else {
+            "Figurinha (${item.fileSizeBytes / 1024} KB)"
+        }
         AlertDialog(
             onDismissRequest = { selectedSticker = null },
-            title = { Text("Figurinha (${item.fileSizeBytes / 1024} KB)") },
+            title = { Text(titleText) },
             text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    AsyncImage(model = file, contentDescription = null, modifier = Modifier.size(180.dp))
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AsyncImage(
+                        model = file,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(180.dp)
+                            .then(
+                                if (soundFile != null) {
+                                    Modifier.clickable { soundPlayer.playOrToggle(soundFile) }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    )
+                    if (soundFile != null) {
+                        OutlinedButton(
+                            onClick = { soundPlayer.playOrToggle(soundFile) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = if (isPlayingSound) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isPlayingSound) "Parar som" else "Ouvir som")
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -528,13 +666,16 @@ fun StickersScreen(
     }
 
     showMoveDialogFor?.let { item ->
-        val candidates = packs.filter { it.id != item.packId && it.isAnimated == item.isAnimated }
+        val candidates = packs.filter {
+            it.id != item.packId && it.isAnimated == item.isAnimated && it.hasSound == item.hasSound
+        }
+        val categoryLabel = StickerPackCategory.of(item.isAnimated, item.hasSound).label.lowercase()
         AlertDialog(
             onDismissRequest = { showMoveDialogFor = null },
             title = { Text("Mover para qual pacote?") },
             text = {
                 if (candidates.isEmpty()) {
-                    Text("Crie outro pacote ${if (item.isAnimated) "animado" else "estático"} primeiro.")
+                    Text("Crie outro pacote da categoria \"$categoryLabel\" primeiro.")
                 } else {
                     Column {
                         candidates.forEach { target ->

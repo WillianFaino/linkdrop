@@ -3,8 +3,11 @@ package com.linkdrop.app.ui.screens
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -27,8 +30,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Preview
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -80,12 +87,15 @@ import com.linkdrop.app.stickers.GeneratedStickerPreview
 import com.linkdrop.app.stickers.GifMetadataParser
 import com.linkdrop.app.stickers.StickerCropMode
 import com.linkdrop.app.stickers.StickerEditConfig
+import com.linkdrop.app.stickers.StickerPackCategory
 import com.linkdrop.app.stickers.StickerShape
+import com.linkdrop.app.stickers.StickerSoundSource
 import com.linkdrop.app.stickers.StickerSourceType
 import com.linkdrop.app.stickers.StickerTextPosition
 import com.linkdrop.app.stickers.StickerValidation
 import com.linkdrop.app.ui.components.MediaPlayerUiUtils
 import com.linkdrop.app.ui.components.WhatsAppStickerPreviewPane
+import com.linkdrop.app.ui.components.rememberStickerSoundPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -121,24 +131,37 @@ fun StickerEditorScreen(
     var totalDurationMs by remember(sourceUriString, resolvedSourceType) {
         mutableStateOf(if (resolvedSourceType == StickerSourceType.VIDEO) 10_000L else 0L)
     }
+    var videoHasAudio by remember(sourceUriString, resolvedSourceType) {
+        mutableStateOf(false)
+    }
+    var previewVideoMuted by remember(sourceUriString) {
+        mutableStateOf(true)
+    }
+    var externalAudioDurationMs by remember(sourceUriString) {
+        mutableStateOf(0L)
+    }
     var isDurationLoaded by remember(sourceUriString, resolvedSourceType) {
         mutableStateOf(resolvedSourceType == StickerSourceType.IMAGE)
     }
     LaunchedEffect(sourceUriString, resolvedSourceType) {
         when (resolvedSourceType) {
             StickerSourceType.VIDEO -> {
-                totalDurationMs = withContext(Dispatchers.IO) {
+                val (durMs, hasAudio) = withContext(Dispatchers.IO) {
                     val r = MediaMetadataRetriever()
                     try {
                         r.setDataSource(context, sourceUri)
-                        (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L)
+                        val dur = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L)
                             .coerceAtLeast(1_000L)
+                        val audioFlag = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+                        dur to audioFlag
                     } catch (_: Exception) {
-                        10_000L
+                        10_000L to false
                     } finally {
                         runCatching { r.release() }
                     }
                 }
+                totalDurationMs = durMs
+                videoHasAudio = hasAudio
                 isDurationLoaded = true
             }
 
@@ -146,11 +169,13 @@ fun StickerEditorScreen(
                 totalDurationMs = withContext(Dispatchers.IO) {
                     GifMetadataParser.readMetadata(context, sourceUri)?.durationMs ?: 0L
                 }
+                videoHasAudio = false
                 isDurationLoaded = true
             }
 
             StickerSourceType.IMAGE -> {
                 totalDurationMs = 0L
+                videoHasAudio = false
                 isDurationLoaded = true
             }
         }
@@ -165,7 +190,8 @@ fun StickerEditorScreen(
                     StickerSourceType.VIDEO -> 5_000L
                     StickerSourceType.GIF -> StickerValidation.MAX_DURATION_MS
                     StickerSourceType.IMAGE -> 0L
-                }
+                },
+                soundSource = StickerSoundSource.NONE
             )
         )
     }
@@ -225,14 +251,77 @@ fun StickerEditorScreen(
     var selectedPackId by remember(preselectedPackId) { mutableStateOf(preselectedPackId) }
     var showNewPackDialog by remember { mutableStateOf(false) }
 
+    val editorAudioPreviewPlayer = rememberStickerSoundPlayer()
+
+    val audioPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { pickedUri: Uri? ->
+        if (pickedUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    pickedUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                val (displayName, durMs) = withContext(Dispatchers.IO) {
+                    val name = runCatching {
+                        context.contentResolver.query(
+                            pickedUri,
+                            arrayOf(OpenableColumns.DISPLAY_NAME),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        }
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Áudio selecionado"
+
+                    val duration = runCatching {
+                        val r = MediaMetadataRetriever()
+                        try {
+                            r.setDataSource(context, pickedUri)
+                            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 5_000L
+                        } finally {
+                            runCatching { r.release() }
+                        }
+                    }.getOrDefault(5_000L).coerceAtLeast(StickerValidation.MIN_DURATION_MS)
+
+                    name to duration
+                }
+                externalAudioDurationMs = durMs
+                previewVideoMuted = true
+                editorAudioPreviewPlayer.stop()
+                val maxInitialEnd = minOf(durMs, StickerValidation.MAX_SOUND_DURATION_MS)
+                    .coerceAtLeast(StickerValidation.MIN_DURATION_MS)
+                config = config.copy(
+                    soundSource = StickerSoundSource.EXTERNAL_AUDIO,
+                    externalAudioUri = pickedUri.toString(),
+                    externalAudioName = displayName,
+                    externalAudioStartMs = 0L,
+                    externalAudioEndMs = minOf(maxInitialEnd, 5_000L)
+                        .coerceAtLeast(StickerValidation.MIN_DURATION_MS)
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(generatedPreview, config.soundSource, config.externalAudioUri) {
+        if (generatedPreview != null || config.soundSource == StickerSoundSource.NONE) {
+            editorAudioPreviewPlayer.stop()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             conversionJob?.cancel()
         }
     }
 
-    val compatiblePacks = remember(allPacks, config.isAnimated) {
-        allPacks.filter { it.isAnimated == config.isAnimated }
+    val effectiveIsAnimated = generatedPreview?.isAnimated ?: config.isAnimated
+    val effectiveHasSound = generatedPreview?.hasSound ?: config.hasSound
+    val compatiblePacks = remember(allPacks, effectiveIsAnimated, effectiveHasSound) {
+        allPacks.filter { it.isAnimated == effectiveIsAnimated && it.hasSound == effectiveHasSound }
     }
     LaunchedEffect(compatiblePacks) {
         if (selectedPackId == null || compatiblePacks.none { it.id == selectedPackId }) {
@@ -318,7 +407,8 @@ fun StickerEditorScreen(
                             app.stickerPackRepository.addStickerToPack(
                                 packId = packId,
                                 generatedWebpFile = File(preview.filePath),
-                                isAnimated = preview.isAnimated
+                                isAnimated = preview.isAnimated,
+                                generatedSoundFile = preview.soundFilePath?.let(::File)
                             )
                         }.onSuccess {
                             Toast.makeText(context, "Figurinha salva no pacote!", Toast.LENGTH_SHORT).show()
@@ -368,6 +458,7 @@ fun StickerEditorScreen(
                                 startMs = config.startMs,
                                 endMs = config.endMs,
                                 speed = config.speed,
+                                muted = previewVideoMuted || config.soundSource == StickerSoundSource.EXTERNAL_AUDIO,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -438,6 +529,29 @@ fun StickerEditorScreen(
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
+
+                    if (resolvedSourceType == StickerSourceType.VIDEO && config.isAnimated && videoHasAudio) {
+                        val effectiveMuted = previewVideoMuted || config.soundSource == StickerSoundSource.EXTERNAL_AUDIO
+                        IconButton(
+                            onClick = { previewVideoMuted = !previewVideoMuted },
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .size(36.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = if (effectiveMuted) {
+                                    Icons.AutoMirrored.Filled.VolumeOff
+                                } else {
+                                    Icons.AutoMirrored.Filled.VolumeUp
+                                },
+                                contentDescription = if (effectiveMuted) "Ativar som na prévia" else "Silenciar prévia",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
                 if (resolvedSourceType.supportsAnimation) {
@@ -456,7 +570,11 @@ fun StickerEditorScreen(
                     }
                 }
 
-                if (resolvedSourceType.supportsAnimation && config.isAnimated) {
+                val showTrimAndSpeedControls = (resolvedSourceType == StickerSourceType.VIDEO &&
+                    (config.isAnimated || config.soundSource == StickerSoundSource.VIDEO)) ||
+                    (resolvedSourceType == StickerSourceType.GIF && config.isAnimated)
+
+                if (showTrimAndSpeedControls) {
                     if (totalDurationMs > StickerValidation.MIN_DURATION_MS) {
                         val maxSpan = (StickerValidation.MAX_DURATION_MS * config.speed).toLong()
                             .coerceIn(StickerValidation.MIN_DURATION_MS, totalDurationMs)
@@ -519,6 +637,178 @@ fun StickerEditorScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("Som da figurinha (WhatsApp)", style = MaterialTheme.typography.labelLarge)
+
+                        if (resolvedSourceType == StickerSourceType.VIDEO) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text("Incluir som do vídeo", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = if (videoHasAudio) {
+                                            "Usa o áudio do trecho selecionado (mesma velocidade)"
+                                        } else {
+                                            "Este vídeo não tem faixa de áudio"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = config.soundSource == StickerSoundSource.VIDEO,
+                                    enabled = videoHasAudio,
+                                    onCheckedChange = { enabled ->
+                                        editorAudioPreviewPlayer.stop()
+                                        if (enabled) {
+                                            previewVideoMuted = false
+                                            config = config.copy(soundSource = StickerSoundSource.VIDEO)
+                                        } else {
+                                            previewVideoMuted = true
+                                            config = config.copy(soundSource = StickerSoundSource.NONE)
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (!config.isAnimated && config.soundSource == StickerSoundSource.VIDEO && videoHasAudio) {
+                                val videoAudioKey = "video_${sourceUriString}"
+                                val isPlayingVideoClip = editorAudioPreviewPlayer.isPlayingKey(videoAudioKey)
+                                OutlinedButton(
+                                    onClick = {
+                                        editorAudioPreviewPlayer.playTrimmedSegment(
+                                            uri = sourceUri,
+                                            startMs = config.startMs,
+                                            endMs = config.endMs.coerceAtLeast(config.startMs + StickerValidation.MIN_DURATION_MS),
+                                            speed = config.speed,
+                                            key = videoAudioKey
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(
+                                        if (isPlayingVideoClip) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isPlayingVideoClip) "Parar trecho de áudio" else "Ouvir trecho do vídeo")
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = { audioPickerLauncher.launch(arrayOf("audio/*", "video/*")) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    if (config.soundSource == StickerSoundSource.EXTERNAL_AUDIO) {
+                                        "Trocar áudio externo"
+                                    } else {
+                                        "Escolher áudio externo"
+                                    }
+                                )
+                            }
+
+                            if (config.soundSource != StickerSoundSource.NONE) {
+                                TextButton(
+                                    onClick = {
+                                        previewVideoMuted = true
+                                        editorAudioPreviewPlayer.stop()
+                                        config = config.copy(soundSource = StickerSoundSource.NONE)
+                                    }
+                                ) {
+                                    Text("Remover som")
+                                }
+                            }
+                        }
+
+                        if (config.soundSource == StickerSoundSource.EXTERNAL_AUDIO && !config.externalAudioUri.isNullOrBlank()) {
+                            val extAudioUri = Uri.parse(config.externalAudioUri)
+                            val extAudioKey = "ext_${config.externalAudioUri}"
+                            val isPlayingExt = editorAudioPreviewPlayer.isPlayingKey(extAudioKey)
+
+                            Text(
+                                text = "Áudio: ${config.externalAudioName ?: "Selecionado"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+
+                            if (externalAudioDurationMs > StickerValidation.MIN_DURATION_MS) {
+                                val maxExtSpan = StickerValidation.MAX_SOUND_DURATION_MS.coerceAtMost(externalAudioDurationMs)
+                                val safeExtStart = config.externalAudioStartMs.coerceIn(0L, externalAudioDurationMs)
+                                val safeExtEnd = config.externalAudioEndMs.coerceIn(safeExtStart, externalAudioDurationMs)
+                                val extDurSec = String.format(
+                                    Locale.US,
+                                    "%.1fs",
+                                    (safeExtEnd - safeExtStart).coerceAtLeast(StickerValidation.MIN_DURATION_MS) / 1000f
+                                )
+
+                                Text(
+                                    text = "Trecho do áudio: ${MediaPlayerUiUtils.formatDurationMs(safeExtStart)} → ${MediaPlayerUiUtils.formatDurationMs(safeExtEnd)} ($extDurSec · máx 10s)",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                RangeSlider(
+                                    value = safeExtStart.toFloat()..safeExtEnd.toFloat(),
+                                    onValueChange = { range ->
+                                        val s = range.start.toLong().coerceIn(0L, externalAudioDurationMs)
+                                        var e = range.endInclusive.toLong().coerceIn(s, externalAudioDurationMs)
+                                        if (e - s < StickerValidation.MIN_DURATION_MS) {
+                                            e = (s + StickerValidation.MIN_DURATION_MS).coerceAtMost(externalAudioDurationMs)
+                                        }
+                                        if (e - s > maxExtSpan) e = s + maxExtSpan
+                                        config = config.copy(externalAudioStartMs = s, externalAudioEndMs = e)
+                                    },
+                                    valueRange = 0f..externalAudioDurationMs.toFloat()
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    editorAudioPreviewPlayer.playTrimmedSegment(
+                                        uri = extAudioUri,
+                                        startMs = config.externalAudioStartMs,
+                                        endMs = config.externalAudioEndMs,
+                                        speed = 1f,
+                                        key = extAudioKey
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(
+                                    if (isPlayingExt) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isPlayingExt) "Parar áudio" else "Ouvir trecho do áudio")
+                            }
+                        }
                     }
                 }
 
@@ -616,9 +906,10 @@ fun StickerEditorScreen(
     if (showNewPackDialog) {
         var packName by remember { mutableStateOf("") }
         var packAuthor by remember { mutableStateOf("Willian") }
+        val categoryLabel = StickerPackCategory.of(effectiveIsAnimated, effectiveHasSound).label
         AlertDialog(
             onDismissRequest = { showNewPackDialog = false },
-            title = { Text("Novo pacote (${if (config.isAnimated) "Animado" else "Estático"})") },
+            title = { Text("Novo pacote ($categoryLabel)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = packName, onValueChange = { packName = it }, label = { Text("Nome do pacote") }, singleLine = true)
@@ -628,7 +919,12 @@ fun StickerEditorScreen(
             confirmButton = {
                 Button(onClick = {
                     scope.launch {
-                        val created = app.stickerPackRepository.createPack(packName, packAuthor, config.isAnimated)
+                        val created = app.stickerPackRepository.createPack(
+                            name = packName,
+                            publisher = packAuthor,
+                            isAnimated = effectiveIsAnimated,
+                            hasSound = effectiveHasSound
+                        )
                         selectedPackId = created.id
                         showNewPackDialog = false
                     }
@@ -640,17 +936,25 @@ fun StickerEditorScreen(
 }
 
 @Composable
-private fun LoopingTrimPreviewPlayer(uri: Uri, startMs: Long, endMs: Long, speed: Float, modifier: Modifier = Modifier) {
+private fun LoopingTrimPreviewPlayer(
+    uri: Uri,
+    startMs: Long,
+    endMs: Long,
+    speed: Float,
+    muted: Boolean,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val player = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ONE
-            volume = 0f
+            volume = if (muted) 0f else 1f
             playWhenReady = true
             prepare()
         }
     }
+    LaunchedEffect(player, muted) { player.volume = if (muted) 0f else 1f }
     LaunchedEffect(player, speed) { player.setPlaybackSpeed(speed.coerceIn(0.25f, 4f)) }
     LaunchedEffect(player, startMs, endMs) {
         if (player.currentPosition < startMs || player.currentPosition > endMs) player.seekTo(startMs)

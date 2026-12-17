@@ -25,7 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.ArrayDeque
@@ -54,7 +54,10 @@ class StickerConverter(
             uriString = sourceUri.toString()
         )
         workDir.listFiles()?.forEach { it.deleteRecursively() }
-        val outWebp = File(workDir, "preview_${System.currentTimeMillis()}.webp")
+        val ts = System.currentTimeMillis()
+        val outWebp = File(workDir, "preview_${ts}.webp")
+        val outOpus = File(workDir, "preview_${ts}.opus")
+        val needsSound = config.hasSound
 
         if (!config.isAnimated) {
             onProgress("Processando imagem...")
@@ -73,22 +76,45 @@ class StickerConverter(
             val usedQ = compressStaticWebpUnderLimit(composed, outWebp)
             composed.recycle()
 
-            GeneratedStickerPreview(
+            val basePreview = GeneratedStickerPreview(
                 filePath = outWebp.absolutePath,
                 fileSizeBytes = outWebp.length(),
                 isAnimated = false,
                 usedFps = 1,
                 usedQuality = usedQ
             )
-        } else {
-            onProgress("Inicializando FFmpeg...")
-            withTimeout(30_000L) {
-                ytDlpEngine.ensureInitialized()
+            if (!needsSound) {
+                basePreview
+            } else {
+                attachStickerSound(
+                    basePreview = basePreview,
+                    sourceUri = sourceUri,
+                    resolvedType = resolvedType,
+                    config = config,
+                    existingVideoInputFile = null,
+                    outOpusFile = outOpus,
+                    onProgress = onProgress
+                )
             }
+        } else {
+            ensureFfmpegReady(onProgress)
             onProgress("Preparando arquivo...")
             val inputFile = copyUriToTempFile(sourceUri, resolvedType.defaultTempExtension)
             try {
-                encodeAnimatedWebpAdaptive(inputFile, outWebp, config, resolvedType, onProgress)
+                val basePreview = encodeAnimatedWebpAdaptive(inputFile, outWebp, config, resolvedType, onProgress)
+                if (!needsSound) {
+                    basePreview
+                } else {
+                    attachStickerSound(
+                        basePreview = basePreview,
+                        sourceUri = sourceUri,
+                        resolvedType = resolvedType,
+                        config = config,
+                        existingVideoInputFile = inputFile.takeIf { resolvedType == StickerSourceType.VIDEO },
+                        outOpusFile = outOpus,
+                        onProgress = onProgress
+                    )
+                }
             } finally {
                 inputFile.delete()
             }
@@ -269,6 +295,145 @@ class StickerConverter(
         return chosenQ
     }
 
+    private suspend fun ensureFfmpegReady(onProgress: (String) -> Unit) {
+        onProgress("Inicializando FFmpeg...")
+        val ready = withTimeoutOrNull(30_000L) {
+            ytDlpEngine.ensureInitialized()
+            true
+        }
+        if (ready != true) {
+            throw IllegalStateException("Tempo limite excedido ao inicializar FFmpeg (30s).")
+        }
+    }
+
+    private fun ffmpegBinFile(): File =
+        File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+
+    private fun ffmpegEnvOverrides(): Map<String, String> {
+        val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
+        val pythonLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
+        val aria2cLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/aria2c/usr/lib")
+        return mapOf(
+            "LD_LIBRARY_PATH" to "${ffmpegLibDir.absolutePath}:${pythonLibDir.absolutePath}:${aria2cLibDir.absolutePath}",
+            "PATH" to "${System.getenv("PATH").orEmpty()}:${context.applicationInfo.nativeLibraryDir}",
+            "TMPDIR" to context.cacheDir.absolutePath
+        )
+    }
+
+    private suspend fun attachStickerSound(
+        basePreview: GeneratedStickerPreview,
+        sourceUri: Uri,
+        resolvedType: StickerSourceType,
+        config: StickerEditConfig,
+        existingVideoInputFile: File?,
+        outOpusFile: File,
+        onProgress: (String) -> Unit
+    ): GeneratedStickerPreview {
+        ensureFfmpegReady(onProgress)
+        val (soundBytes, soundDurationMs) = when (config.soundSource) {
+            StickerSoundSource.NONE -> return basePreview
+            StickerSoundSource.VIDEO -> {
+                if (resolvedType != StickerSourceType.VIDEO) {
+                    throw IllegalStateException("Som do vídeo só está disponível para arquivos de vídeo.")
+                }
+                val ownedTemp = if (existingVideoInputFile == null) {
+                    onProgress("Preparando áudio do vídeo...")
+                    copyUriToTempFile(sourceUri, resolvedType.defaultTempExtension)
+                } else {
+                    null
+                }
+                val videoFile = existingVideoInputFile ?: ownedTemp!!
+                try {
+                    encodeStickerSoundOpus(
+                        inputFile = videoFile,
+                        outOpusFile = outOpusFile,
+                        startMs = config.startMs,
+                        rawSpanMs = StickerValidation.clampedRawSpanMs(config),
+                        speed = config.speed,
+                        onProgress = onProgress
+                    )
+                } finally {
+                    ownedTemp?.delete()
+                }
+            }
+            StickerSoundSource.EXTERNAL_AUDIO -> {
+                val extUri = config.externalAudioUri?.let(Uri::parse)
+                    ?: throw IllegalStateException("Nenhum áudio externo selecionado.")
+                onProgress("Preparando áudio externo...")
+                val audioSrc = copyUriToTempFile(extUri, "aud")
+                try {
+                    val rawSpan = (config.externalAudioEndMs - config.externalAudioStartMs)
+                        .coerceAtLeast(StickerValidation.MIN_DURATION_MS)
+                    encodeStickerSoundOpus(
+                        inputFile = audioSrc,
+                        outOpusFile = outOpusFile,
+                        startMs = config.externalAudioStartMs,
+                        rawSpanMs = rawSpan,
+                        speed = 1f,
+                        onProgress = onProgress
+                    )
+                } finally {
+                    audioSrc.delete()
+                }
+            }
+        }
+        return basePreview.copy(
+            soundFilePath = outOpusFile.absolutePath,
+            soundFileSizeBytes = soundBytes,
+            soundDurationMs = soundDurationMs
+        )
+    }
+
+    private suspend fun encodeStickerSoundOpus(
+        inputFile: File,
+        outOpusFile: File,
+        startMs: Long,
+        rawSpanMs: Long,
+        speed: Float,
+        onProgress: (String) -> Unit
+    ): Pair<Long, Long> {
+        val ffmpegBin = ffmpegBinFile()
+        val envOverrides = ffmpegEnvOverrides()
+
+        for (bitrate in StickerValidation.SOUND_BITRATE_LADDER_KBPS) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Conversão cancelada.")
+            }
+            if (outOpusFile.exists()) outOpusFile.delete()
+            onProgress("Convertendo áudio (${bitrate} kbps)...")
+
+            val cmd = StickerValidation.buildStickerSoundFfmpegCommand(
+                ffmpegBinPath = ffmpegBin.absolutePath,
+                inputPath = inputFile.absolutePath,
+                outputPath = outOpusFile.absolutePath,
+                startMs = startMs,
+                rawSpanMs = rawSpanMs,
+                speed = speed,
+                bitrateKbps = bitrate
+            )
+            val (exitCode, logOutput) = runFfmpegProcess(
+                cmd = cmd,
+                envOverrides = envOverrides,
+                timeoutMs = 30_000L
+            )
+            if (exitCode != 0 || !outOpusFile.exists() || outOpusFile.length() == 0L) {
+                if (
+                    logOutput.contains("does not contain any stream", ignoreCase = true) ||
+                    logOutput.contains("matches no streams", ignoreCase = true)
+                ) {
+                    throw IllegalStateException("A mídia selecionada não possui faixa de áudio.")
+                }
+                throw IllegalStateException("FFmpeg falhou ao converter o áudio: $logOutput")
+            }
+
+            if (outOpusFile.length() <= StickerValidation.MAX_SOUND_BYTES) {
+                val durationMs = StickerSoundValidator.validateOggOpusFile(outOpusFile)
+                return outOpusFile.length() to durationMs
+            }
+        }
+        throw IllegalStateException("O áudio excede o limite de 256 KB do WhatsApp. Tente um trecho menor.")
+    }
+
     private suspend fun encodeAnimatedWebpAdaptive(
         inputFile: File,
         outFile: File,
@@ -276,15 +441,8 @@ class StickerConverter(
         sourceType: StickerSourceType,
         onProgress: (String) -> Unit
     ): GeneratedStickerPreview {
-        val ffmpegBin = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
-        val ffmpegLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/ffmpeg/usr/lib")
-        val pythonLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/python/usr/lib")
-        val aria2cLibDir = File(context.noBackupFilesDir, "youtubedl-android/packages/aria2c/usr/lib")
-        val envOverrides = mapOf(
-            "LD_LIBRARY_PATH" to "${ffmpegLibDir.absolutePath}:${pythonLibDir.absolutePath}:${aria2cLibDir.absolutePath}",
-            "PATH" to "${System.getenv("PATH").orEmpty()}:${context.applicationInfo.nativeLibraryDir}",
-            "TMPDIR" to context.cacheDir.absolutePath
-        )
+        val ffmpegBin = ffmpegBinFile()
+        val envOverrides = ffmpegEnvOverrides()
 
         val hasShapeMask = config.shape != StickerShape.SQUARE
         val maskFile = if (hasShapeMask) createShapeMaskPng(config.shape) else null

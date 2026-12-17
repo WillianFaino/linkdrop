@@ -59,7 +59,8 @@ class StickerPackContentProvider : ContentProvider() {
                         arrayOf<Any>(
                             item.fileName,
                             item.emojis.ifBlank { "✨,😂" },
-                            ""
+                            "",
+                            item.soundFileName.orEmpty()
                         )
                     )
                 }
@@ -115,7 +116,15 @@ class StickerPackContentProvider : ContentProvider() {
         CODE_METADATA -> "vnd.android.cursor.dir/vnd.$authority.$METADATA"
         CODE_METADATA_ONE -> "vnd.android.cursor.item/vnd.$authority.$METADATA"
         CODE_STICKERS -> "vnd.android.cursor.dir/vnd.$authority.$STICKERS"
-        CODE_STICKER_ASSET -> if (uri.lastPathSegment?.endsWith(".png") == true) "image/png" else "image/webp"
+        CODE_STICKER_ASSET -> {
+            val name = uri.lastPathSegment.orEmpty()
+            when {
+                name.endsWith(".png", ignoreCase = true) -> "image/png"
+                name.endsWith(".opus", ignoreCase = true) -> "audio/ogg"
+                name.endsWith(".m4a", ignoreCase = true) -> "audio/mp4"
+                else -> "image/webp"
+            }
+        }
         else -> null
     }
 
@@ -174,6 +183,7 @@ class StickerPackContentProvider : ContentProvider() {
         const val COL_STICKER_FILE_NAME = "sticker_file_name"
         const val COL_STICKER_EMOJI = "sticker_emoji"
         const val COL_STICKER_ACCESSIBILITY_TEXT = "sticker_accessibility_text"
+        const val COL_STICKER_SOUND_FILE_NAME = "sticker_sound_file_name"
 
         val METADATA_COLUMNS = arrayOf(
             COL_PACK_IDENTIFIER,
@@ -194,7 +204,8 @@ class StickerPackContentProvider : ContentProvider() {
         val STICKER_COLUMNS = arrayOf(
             COL_STICKER_FILE_NAME,
             COL_STICKER_EMOJI,
-            COL_STICKER_ACCESSIBILITY_TEXT
+            COL_STICKER_ACCESSIBILITY_TEXT,
+            COL_STICKER_SOUND_FILE_NAME
         )
     }
 }
